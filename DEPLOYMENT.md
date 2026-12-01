@@ -31,6 +31,10 @@ Do not use `wrangler deploy` as the Pages build command. It is the Worker deploy
 
 The root `wrangler.toml` is the Pages config and binds Pages Functions' `API` service to the separately deployed `saharsa-news-api` Worker. The `worker/wrangler.toml` is the API Worker config; do not point Pages at that file or move the Pages `functions/` directory into `public/`.
 
+## Cloudflare Workers Git integration
+
+Configure the API Worker as a separate Workers project with **Root directory** `worker`, **Build command** `npm ci`, and **Deploy command** `npm run deploy`. The deploy script explicitly loads `worker/wrangler.toml`, whose `main` points to the existing `worker/src/index.js` entry-point. Do not run `wrangler deploy` from the repository root: its `wrangler.toml` is for Pages and has no Worker entry-point. Keep the existing GitHub Actions deployment workflow unchanged; it already installs from `worker/` and runs Wrangler with `working-directory: worker`.
+
 For a Pages Git integration deployment, add **Settings → Bindings → Add → Service binding** with Variable name `API` and Service `saharsa-news-api`, then redeploy Pages. Keep this value aligned with the `API` binding in the root Pages config for local Wrangler development.
 
 ## One-time provider setup
