@@ -1,10 +1,10 @@
 # Saharsa News
 
-Hindi-first local newsroom with two run targets: the earlier local Express/SQLite prototype (`server.js`) and the new zero-budget deployment target (`public/` Cloudflare Pages + `worker/` Cloudflare Worker/Hono + MongoDB Atlas). The Cloudflare target is the deployment architecture described in this update.
+Hindi-first local newsroom. Read-only checks on 2026-12-01 found that `https://saharsanews.online/` and `https://saharsa-news.onrender.com/` return the Render/Express API contract (`/api/health` reports `database: mongodb`; `/api/config` includes `rssRegions`). The current production API therefore matches `server.js` and MongoDB Atlas. Those checks do not expose DNS/provider settings or live collection contents.
 
-## Cloudflare architecture
+## Separate Cloudflare target
 
-`public/` contains the public site and admin UI. Pages Functions proxy `/api/*` to `saharsa-news-api` through a service binding and render article pages, RSS and sitemaps. `worker/` contains the API, Atlas storage, admin/session auth, RSS discovery, AI draft endpoint, signed Cloudinary uploads, automation settings and Cron Trigger. GitHub Actions deploys both and runs a retryable discovery schedule. See [DEPLOYMENT.md](./DEPLOYMENT.md).
+`public/` contains the public site and admin UI; `functions/` contains Pages Functions; `worker/` contains a separate Hono API implementation. This Cloudflare target is not verified as the current production backend. It has a different API contract and uses unprefixed MongoDB collections, while Render uses `render_*` collections. Do not route production traffic to the Worker or assume its database contains Render data; a future cutover requires an approved migration plan and backup. See [DEPLOYMENT.md](./DEPLOYMENT.md).
 
 ## Roadmap
 
@@ -21,16 +21,16 @@ Hindi-first local newsroom with two run targets: the earlier local Express/SQLit
 For the local legacy prototype, use the local Express setup below. For Pages/Workers development and deployment, use [DEPLOYMENT.md](./DEPLOYMENT.md).
 
 1. Install Node.js 20+.
-2. Run `npm install` in this folder.
-3. Copy `.env.example` to `.env`.
+2. Run `npm ci` in this folder.
+3. Copy `.env.example` to `.env` and set a local MongoDB URI and a long random session secret.
 4. Run `npm start` and visit `http://localhost:4310`.
 
-SQLite files are stored under `data/` for the legacy local target. The deployed Cloudflare target uses MongoDB Atlas; local SQLite content is not automatically migrated to Atlas.
+The SQLite migration script is retained for explicitly planned imports; it does not run automatically. Never run a migration against production without an approved plan and backup.
 
 ## Current functions
 
 - Public newsroom at `/`, admin UI at `/admin`, Pages Functions SSR article pages, RSS and sitemaps.
-- Cloudflare Worker API backed by Atlas documents and session collection.
+- Render/Express API backed by MongoDB Atlas; a separate Worker implementation is retained.
 - First SUPER_ADMIN setup, role checks, admin login and login-attempt throttling.
 - Manual and scheduled RSS ingestion with bounded feed batches, local relevance classification, hash-based duplicate key and job/error records.
 - Human-gated article status transitions; sensitive stories cannot use the standard approval path.

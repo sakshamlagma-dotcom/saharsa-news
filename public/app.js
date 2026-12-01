@@ -180,6 +180,7 @@ function renderAutomation(automation) {
 
 async function showAuth() {
   const response = await fetch('/api/auth/me');
+  if (!response.ok) throw new Error(`Authentication status unavailable (${response.status}).`);
   const data = await response.json();
   if (data.user) {
     currentUser = data.user;
@@ -199,39 +200,44 @@ async function showAuth() {
 }
 
 async function load() {
-  const user = currentUser || await showAuth();
-  if (!user) return;
-  const requests = [fetch(`/api/articles?page=1&limit=${storyPageSize}`), fetch('/api/config'), fetch('/api/dashboard')];
-  if (isSuperAdmin) requests.push(fetch('/api/sources'), fetch('/api/automation/status'));
-  const responses = await Promise.all(requests);
-  if (responses.some(response => response.status === 401)) { currentUser = null; await showAuth(); return; }
-  const [articlesResponse, configResponse, dashboardResponse, sourcesResponse, automationResponse] = responses;
-  if (!articlesResponse.ok || !configResponse.ok || !dashboardResponse.ok) throw new Error('Dashboard data unavailable');
-  const [articleResult, config, dashboard] = await Promise.all([articlesResponse.json(), configResponse.json(), dashboardResponse.json()]);
-  stories = articleResult.items.map(article => ({ ...article, status: toUiStatus(article.status) }));
-  storyPage = articleResult.page || 1;
-  storyTotal = Number(articleResult.total) || 0;
-  inboxCounts = dashboard.inbox || { all: articleResult.total, review: dashboard.pending, draft: dashboard.drafts, approved: dashboard.approved + dashboard.published };
-  readyToPublishCount = Number(dashboard.approved) || 0;
-  if (isSuperAdmin) {
-    const sources = sourcesResponse.ok ? await sourcesResponse.json() : [];
-    renderSources(sources, config);
-    $('#source-editor').hidden = false;
-    $('#ingest').hidden = false;
-    $('#automation').hidden = false;
-    populateSelect($('#source-category'), config.categories, 'सहरसा');
-    populateSelect($('#source-region'), config.rssRegions || config.locations, 'Saharsa City');
-    populateSelect($('#edit-story-category'), config.categories, 'सहरसा');
-    if (automationResponse.ok) renderAutomation(await automationResponse.json());
-    else renderAutomation({ enabled: false, schedulerReady: false, interval: 'Hourly GitHub Actions schedule', lastRunAt: null, jobs: [] });
-  } else {
-    $('#source-editor').hidden = true;
-    $('#ingest').hidden = true;
-    $('#automation').hidden = true;
-    $('#source-count').innerHTML = '<span class="unit">केवल SUPER_ADMIN</span>';
-    $('#rss-status').textContent = 'केवल SUPER_ADMIN';
+  $('#dashboard-load-error').hidden = true;
+  try {
+    const user = currentUser || await showAuth();
+    if (!user) return;
+    const requests = [fetch(`/api/articles?page=1&limit=${storyPageSize}`), fetch('/api/config'), fetch('/api/dashboard')];
+    if (isSuperAdmin) requests.push(fetch('/api/sources'), fetch('/api/automation/status'));
+    const responses = await Promise.all(requests);
+    if (responses.some(response => response.status === 401)) { currentUser = null; await showAuth(); return; }
+    const [articlesResponse, configResponse, dashboardResponse, sourcesResponse, automationResponse] = responses;
+    if (!articlesResponse.ok || !configResponse.ok || !dashboardResponse.ok || (isSuperAdmin && (!sourcesResponse.ok || !automationResponse.ok))) throw new Error('Dashboard data unavailable');
+    const [articleResult, config, dashboard] = await Promise.all([articlesResponse.json(), configResponse.json(), dashboardResponse.json()]);
+    stories = articleResult.items.map(article => ({ ...article, status: toUiStatus(article.status) }));
+    storyPage = articleResult.page || 1;
+    storyTotal = Number(articleResult.total) || 0;
+    inboxCounts = dashboard.inbox || { all: articleResult.total, review: dashboard.pending, draft: dashboard.drafts, approved: dashboard.approved + dashboard.published };
+    readyToPublishCount = Number(dashboard.approved) || 0;
+    if (isSuperAdmin) {
+      const sources = await sourcesResponse.json();
+      renderSources(sources, config);
+      $('#source-editor').hidden = false;
+      $('#ingest').hidden = false;
+      $('#automation').hidden = false;
+      populateSelect($('#source-category'), config.categories, 'सहरसा');
+      populateSelect($('#source-region'), config.rssRegions || config.locations, 'Saharsa City');
+      populateSelect($('#edit-story-category'), config.categories, 'सहरसा');
+      renderAutomation(await automationResponse.json());
+    } else {
+      $('#source-editor').hidden = true;
+      $('#ingest').hidden = true;
+      $('#automation').hidden = true;
+      $('#source-count').innerHTML = '<span class="unit">केवल SUPER_ADMIN</span>';
+      $('#rss-status').textContent = 'केवल SUPER_ADMIN';
+    }
+    renderStories();
+  } catch (error) {
+    $('#dashboard-load-error').hidden = false;
+    throw error;
   }
-  renderStories();
 }
 
 function beginSourceEdit(source) {
@@ -291,6 +297,7 @@ $('#auth-form').addEventListener('submit', async event => {
 
 $('#new-story').onclick = () => $('#story-dialog').showModal();
 $('#refresh').onclick = () => load().catch(() => toast('डैशबोर्ड अपडेट नहीं हो पाया।'));
+$('#retry-dashboard').addEventListener('click', () => load().catch(() => toast('डैशबोर्ड लोड नहीं हो पाया।')));
 
 $('#load-more-stories').addEventListener('click', async event => {
   const button = event.currentTarget;
@@ -494,4 +501,7 @@ $('#automation-toggle').onclick = async () => {
   await load();
 };
 
-showAuth().then(user => user && load()).catch(() => toast('सर्वर से संपर्क नहीं हो पाया।'));
+showAuth().then(user => user && load()).catch(() => {
+  $('#dashboard-load-error').hidden = false;
+  toast('सर्वर से संपर्क नहीं हो पाया।');
+});

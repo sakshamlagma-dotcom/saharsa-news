@@ -11,6 +11,9 @@ test('Cloudinary signed upload remains compatible with direct browser uploads',a
 
 test('location classification finds Saharsa blocks and flags sensitive stories',()=>{
   assert.equal(classifyLocation('सिमरी बख्तियारपुर में विद्यालय अपडेट').location,'Simri Bakhtiyarpur');
+  assert.equal(classifyLocation('सुपौल जिले में विद्यालय अपडेट').location,'Supaul');
+  assert.equal(classifyLocation('सहरसा सांसद ने सुपौल में सभा की').location,'Supaul');
+  assert.equal(classifyLocation('सहरसा और सुपौल का उल्लेख').location,'Unknown');
   const accident=classifyLocation('सहरसा शहर में सड़क दुर्घटना की खबर');
   assert.equal(accident.relevant,true);
   assert.equal(accident.sensitive,true);

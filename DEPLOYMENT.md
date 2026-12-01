@@ -1,8 +1,18 @@
-# Zero-budget Cloudflare deployment
+# Production evidence and deployment boundaries
 
-The repository now has a Pages static site/Functions layer and a separate Cloudflare Worker API backed by Atlas. It is configured for free-tier use; provider accounts and secrets are still required before it can be deployed. No VPS or paid Render service is used.
+Read-only production checks on 2026-12-01 found that `saharsanews.online` and `saharsa-news.onrender.com` return the same Render/Express API shape: `/api/health` reports `database: mongodb`, and `/api/config` includes `rssRegions`, matching `server.js`. The public `/api/public/articles` endpoint returned an empty list in this check. The Worker source instead reports `mongodb-atlas` and exposes a different API contract. The Pages.dev hostname could not be resolved from this environment.
 
-## Cloudflare project configuration
+The evidence supports Render/Express as the current production API, but does not establish the custom domain's DNS/provider configuration or reveal database contents. Render uses prefixed collections such as `render_articles`, `render_news_sources`, and `render_automation_jobs`; the Worker uses unprefixed collections such as `articles`, `news_sources`, and `automation_jobs`. Do not switch production traffic, share Worker data assumptions, migrate, or deploy as part of this audit. Any cutover requires an approved mapping, backup, and migration plan.
+
+The production scheduler is `.github/workflows/discover.yml`: GitHub Actions calls the Render API hourly at minute 23, with retries and a manual dispatch option. `.github/workflows/deploy.yml` deploys only the separate Worker from `worker/`; it does not deploy Render or configure Pages. The checked-in Worker configuration has no Cron Trigger. Keep these paths distinct.
+
+## Render production environment
+
+The Render Express service requires `MONGODB_URI` and a `SESSION_SECRET` of at least 32 characters. `MONGODB_DB` defaults to `saharsa_news`; `PORT` is supplied by Render. `AUTOMATION_TOKEN` must be configured both in the Render service and as a GitHub Actions secret for the hourly workflow. Optional integrations use `GEMINI_API_KEY` / `OPENAI_API_KEY` and `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET`. Configure values only in provider secret settings; never put real credentials in the repository.
+
+## Separate Cloudflare target (not verified as production)
+
+The following describes the repository's alternate Pages/Worker setup; it is not evidence that the current production site is deployed there. Do not follow its cutover steps against production without a separately approved migration plan.
 
 There are two separate Cloudflare targets. Keep the Pages project rooted at the repository root so it can see both `public/` and the root `functions/` directory. Keep the API Worker rooted at `worker/`, where `worker/wrangler.toml` points to `src/index.js`.
 
@@ -51,7 +61,7 @@ npx wrangler secret put CLOUDINARY_API_SECRET
 npx wrangler deploy
 ```
 
-Create a strong random `AUTOMATION_TOKEN`; use the same value for the Render environment variable and GitHub Actions secret. `MONGODB_URI` is the Atlas driver URI for database `saharsa_news`. Cloudflare Worker Cron is disabled; the live Render service uses the hourly GitHub Actions scheduler. Add at least one permitted RSS source in the Render admin after creating the first admin.
+Use a unique strong random `AUTOMATION_TOKEN` for the separate Worker target if its protected discovery endpoint will be used. The production Render workflow uses the Render service's `AUTOMATION_TOKEN` and a matching GitHub Actions secret; do not point that workflow at the Worker. `MONGODB_URI` is the Atlas driver URI for database `saharsa_news`. The checked-in Worker config has no Cron Trigger; production discovery uses the hourly GitHub Actions scheduler. Add permitted RSS sources in the authenticated production newsroom; do not create or reset an admin during a code-only deployment.
 
 Create the Pages project through **Cloudflare Dashboard → Workers & Pages → Create application → Pages → Connect to Git** using the build settings above. Pages will deploy from the configured `main` branch. Do not run `wrangler pages project create` or `wrangler pages deploy` while using Pages Git integration.
 
@@ -61,20 +71,18 @@ The Pages service binding named `API` points to the deployed Worker `saharsa-new
 
 Push this repository to GitHub with the default branch named `main`. Add repository Actions secrets:
 
-- `CLOUDFLARE_API_TOKEN`
-- `CLOUDFLARE_ACCOUNT_ID`
-- `SAHARSA_API_BASE_URL` — the Worker URL, e.g. `https://saharsa-news-api.<your-subdomain>.workers.dev`
-- `AUTOMATION_TOKEN` — exactly the same value set as the Worker secret
+- `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` — only for the separate Worker deployment.
+- `AUTOMATION_TOKEN` — the Render service token required by `.github/workflows/discover.yml`; the workflow currently targets the Render URL directly and does not use a `SAHARSA_API_BASE_URL` secret.
 
-`.github/workflows/deploy.yml` deploys only the Worker on changes under `worker/`; Cloudflare Pages Git integration deploys the frontend on `main` changes. This prevents duplicate Pages deployments. `.github/workflows/discover.yml` calls the Render API hourly with bounded retries; run it manually from Actions for a first fetch. The Cloudflare Worker Cron is disabled so there is one scheduler for the Render newsroom.
+`.github/workflows/deploy.yml` deploys only the Worker on changes under `worker/`; this is not the Render production deployment. `.github/workflows/discover.yml` calls the Render API hourly with bounded retries; its Render URL is currently specified in the workflow. The `AUTOMATION_TOKEN` secret must match the Render service environment variable. The checked-in Worker config has no Cron Trigger, so its `scheduled` handler is not an active scheduler in this repository configuration.
 
 ## First run
 
-1. Open `https://saharsa-news.pages.dev/admin` and create the first SUPER_ADMIN account.
+1. For the separate Pages target only, create its first SUPER_ADMIN only after confirming that it is connected to its intended, separate database.
 2. Add authorized RSS sources in the News Sources panel. Respect source terms, robots rules, attribution and feed rate limits.
-3. Verify Automation Control shows enabled, then run “अभी RSS जांचें”. Imported stories stay in verification.
-4. Configure Cloudinary/Gemini secrets only if needed. Confirm integrations in the dashboard.
-5. Add the Cloudflare Worker URL and automation token to GitHub secrets so scheduled discovery can run.
+3. Verify Automation Control and test discovery only in the intended environment. Imported stories stay in verification.
+4. Configure Cloudinary/Gemini secrets only if needed. Confirm integrations in that environment.
+5. Production scheduled discovery continues to target Render; do not replace its endpoint with the Worker URL without an approved data migration and cutover plan.
 
 ## Local Cloudflare development
 
