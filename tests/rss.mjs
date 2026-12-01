@@ -67,6 +67,8 @@ assert.equal(firstRun.added, 1);
 assert.equal(firstRun.duplicates, 0);
 const discovered = await db.collection('render_articles').find({}).toArray();
 assert.equal(discovered.length, 1);
+assert.equal(discovered[0].location, 'Saharsa Sadar');
+assert.equal(discovered[0].rss_region, 'Saharsa Sadar');
 assert.equal(discovered[0].status, 'PENDING_REVIEW');
 assert.equal(discovered[0].source_url, 'https://news.example.test/story/1');
 assert.equal(discovered[0].source_name, source.name);
@@ -78,6 +80,30 @@ assert.equal(secondRun.added, 0);
 assert.equal(secondRun.duplicates, 1, 'canonical URL/title duplicates are skipped');
 assert.equal(feedCalls, 2);
 assert.equal((await db.collection('render_news_sources').findOne({ id: source.id })).discovered_count, 1);
+
+const actualLocationDb = new MemoryDatabase();
+const saharsaSource = { ...source, id: 'saharsa-focused-feed', region: 'Saharsa City' };
+await actualLocationDb.collection('render_news_sources').insertOne(saharsaSource);
+const actualLocationRun = await runRssDiscovery(actualLocationDb, {
+  env: {},
+  fetchFeed: async url => ({
+    finalUrl: url,
+    items: [{ title: 'सहरसा सांसद ने सुपौल में सभा की', body: 'सुपौल में सभा और स्थानीय अधिकारियों की प्रतिक्रिया का विवरण।', link: 'https://news.example.test/supaul-event' }]
+  })
+});
+assert.equal(actualLocationRun.added, 1);
+assert.equal((await actualLocationDb.collection('render_articles').findOne({ source_url: 'https://news.example.test/supaul-event' })).location, 'Supaul', 'event location takes precedence over the feed region and passing Saharsa mention');
+
+const mentionOnlyDb = new MemoryDatabase();
+await mentionOnlyDb.collection('render_news_sources').insertOne({ ...saharsaSource, id: 'mention-only-feed' });
+const mentionOnlyRun = await runRssDiscovery(mentionOnlyDb, {
+  env: {},
+  fetchFeed: async url => ({
+    finalUrl: url,
+    items: [{ title: 'सहरसा सांसद ने सुपौल का उल्लेख किया', body: 'लेख में दोनों स्थानों का जिक्र है, पर घटना का स्थान नहीं बताया गया।', link: 'https://news.example.test/mention-only' }]
+  })
+});
+assert.equal(mentionOnlyRun.added, 0, 'a source region or unqualified place-name mention does not imply event location');
 
 const titleDuplicateDb = new MemoryDatabase();
 await titleDuplicateDb.collection('render_news_sources').insertOne({ ...source, id: 'title-source-a' });

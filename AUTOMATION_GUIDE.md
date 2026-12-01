@@ -1,10 +1,16 @@
 # Automation guide
 
-## What runs now
+## Production RSS discovery
 
-RSS discovery can start from a Cloudflare hourly Cron Trigger, an authenticated dashboard request, or the GitHub Actions fallback every three hours. Each worker execution fetches a small bounded batch of enabled sources. GitHub Actions calls `POST /api/automation/discover` with the shared secret and retries transient failures. Cloudflare Worker CPU is only 10 ms on Free, so Cron batches are deliberately small; if parsing or Mongo operations exceed the limit, use the GitHub runner path and inspect its job log.
+The active repository schedule is `.github/workflows/discover.yml`: GitHub Actions runs at minute 23 of every hour and supports `workflow_dispatch`. It calls `POST https://saharsa-news.onrender.com/api/automation/discover` with the `AUTOMATION_TOKEN` bearer secret. Curl retries transient failures up to two times, with a ten-second delay; the server's discovery lock, canonical URL/title duplicate checks, and source keys make a retry safe. Keep the token in the Render service environment and GitHub Actions secrets only.
 
-Items are normalized for obvious Saharsa/Bihar relevance, deduplicated by a stable source/link hash, stored as articles with source attribution, and placed into `NEEDS_VERIFICATION`. The Worker records job state and source success/error timestamps. No item is automatically verified or published.
+The Render API checks the saved automation setting before accepting scheduled discovery. Pausing returns a conflict to the scheduled caller; resuming permits the next hourly run. The authenticated newsroom's explicit “अभी RSS जांचें” action remains a manual run. Jobs record completion state, source-level errors, counts, and timestamps; each source records its last fetch, success, and error. Discovered articles remain unverified and are never auto-published.
+
+## Separate Cloudflare Worker
+
+`worker/src/index.js` contains a `scheduled` handler, but the checked-in `worker/wrangler.toml` has no `[triggers]` or `crons` entry, and the production GitHub Actions workflow targets Render, not the Worker. Treat Worker Cron as inactive unless a provider-side configuration is independently verified. The Worker uses a different API and unprefixed MongoDB collections; it is not a drop-in scheduler/API for the Render production data.
+
+The Worker discovery routine also checks its own automation setting, records job/source state, deduplicates with a source key, and leaves items in `NEEDS_VERIFICATION`. Its state is separate from Render's. Do not mix or migrate these stores without a separately approved mapping, backup, and migration.
 
 An editor can request a Gemini Hindi draft from an existing item. It is saved separately as `NEEDS_EDITOR_REVIEW`; AI output is not a verification record. A signed Cloudinary upload allows the admin form to store a featured image without exposing the Cloudinary API secret.
 

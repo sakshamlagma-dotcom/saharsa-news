@@ -238,3 +238,6 @@ footer { padding: 25px 0; color: #dce2e9; background: #172033; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
 }
+
+.retry-button { margin-top: 12px; padding: 8px 14px; border: 1px solid #d5dbe2; border-radius: 4px; color: var(--ink); background: #fff; cursor: pointer; font: inherit; }
+.retry-button:disabled { cursor: progress; opacity: .7; }

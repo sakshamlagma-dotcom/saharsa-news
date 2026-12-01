@@ -155,9 +155,20 @@ async function load() {
   } catch (error) {
     console.error('Unable to load published stories:', error);
     $('#story-count').textContent = 'खबरें उपलब्ध नहीं';
-    $('#stories').innerHTML = '<div class="empty">खबरें अभी लोड नहीं हो पाईं। कृपया थोड़ी देर बाद पुनः प्रयास करें।</div>';
+    $('#hero-section').hidden = true;
+    $('#trending-section').hidden = true;
+    $('#category-sections').replaceChildren();
+    $('#stories').innerHTML = '<div class="empty" role="alert">खबरें अभी लोड नहीं हो पाईं। कनेक्शन जाँचें और फिर प्रयास करें।<br><button class="retry-button" id="retry-stories" type="button">फिर प्रयास करें</button></div>';
   }
 }
+
+$('#stories').addEventListener('click', event => {
+  const button = event.target.closest('#retry-stories');
+  if (!button) return;
+  button.disabled = true;
+  button.textContent = 'लोड हो रहा है…';
+  load();
+});
 
 document.addEventListener('error', event => {
   if (!(event.target instanceof HTMLImageElement) || !event.target.closest('.news-image')) return;

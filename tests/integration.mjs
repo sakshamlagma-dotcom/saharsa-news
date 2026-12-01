@@ -34,15 +34,25 @@ assert.equal(JSON.stringify(startupFailure).includes('not-for-logs'), false, 'st
 assert.equal(safeStartupFailureDetails({ startupStage: 'mongodb_initialization', cause: { name: 'credential=not-for-logs' } }).causeType, 'Error');
 
 const lifecycleLogs = [];
+const lifecycleErrors = [];
 const lifecycleServer = new EventEmitter();
 lifecycleServer.close = callback => callback?.();
 const lifecycleClient = { close: async () => {} };
 const lifecycleProcess = new EventEmitter();
 lifecycleProcess.exitCode = 0;
 lifecycleProcess.exit = code => { lifecycleProcess.exitCode = code; };
-registerPostListenLifecycle({ server: lifecycleServer, client: lifecycleClient, processRef: lifecycleProcess, log: line => lifecycleLogs.push(line) });
+registerPostListenLifecycle({
+  server: lifecycleServer,
+  client: lifecycleClient,
+  processRef: lifecycleProcess,
+  log: line => lifecycleLogs.push(line),
+  errorLog: line => lifecycleErrors.push(line)
+});
 lifecycleServer.emit('error', Object.assign(new Error('secret=not-for-logs'), { code: 'EADDRINUSE' }));
 assert.equal(lifecycleProcess.exitCode, 1);
+assert.deepEqual(JSON.parse(lifecycleErrors[0]), { event: 'http_runtime_error', errorType: 'Error', errorCode: 'EADDRINUSE' });
+assert.equal(lifecycleErrors.length, 1);
+assert.equal(JSON.stringify(lifecycleErrors).includes('not-for-logs'), false);
 assert.equal(JSON.stringify(lifecycleLogs).includes('not-for-logs'), false);
 assert.equal(lifecycleLogs.some(line => line.includes('startup_failed') || line.includes('POST_LISTEN_INITIALIZATION_FAILED')), false);
 
@@ -74,9 +84,15 @@ try {
   const health = await request('/api/health');
   assert.equal(health.status, 200, 'health requires a successful MongoDB ping');
   assert.equal((await health.json()).database, 'mongodb');
+  const config = await (await fetch(base + '/api/config')).json();
+  assert.deepEqual(config.locations, ['Saharsa Sadar', 'Kahara', 'Simri Bakhtiyarpur', 'Sonbarsa Raj', 'Saur Bazar', 'Mahishi', 'Nauhatta', 'Paterghat', 'Salkhua', 'Banma Itahari']);
+  assert.ok(config.rssRegions.includes('Supaul'));
+  assert.ok(config.rssRegions.includes('National'));
   const adminPage = await fetch(`${base}/admin`);
   assert.equal(adminPage.status, 200);
-  assert.match(await adminPage.text(), /RSS Feed प्रबंधन/, 'the /admin route serves the current RSS management UI');
+  const adminHtml = await adminPage.text();
+  assert.match(adminHtml, /RSS Feed प्रबंधन/, 'the /admin route serves the current RSS management UI');
+  assert.match(adminHtml, /id="retry-dashboard"/, 'dashboard failures expose an inline retry action');
   assert.match(adminPage.headers.get('content-security-policy'), /connect-src 'self' https:\/\/api\.cloudinary\.com/, 'the admin image uploader can connect to Cloudinary');
   assert.equal((await request('/api/sources')).status, 401, 'RSS management requires an authenticated SUPER_ADMIN');
   assert.equal((await request('/api/media/sign', { method: 'POST' })).status, 401, 'Cloudinary upload signing requires an authenticated newsroom user');

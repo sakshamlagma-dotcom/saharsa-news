@@ -9,14 +9,15 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canonicalizeArticleUrl, feedErrorMessage, fetchRssFeed, normalizeTitle, safeImageUrl, validateFeedUrl } from './rss.js';
+import { ARTICLE_LOCATIONS, RSS_REGIONS, SAHARSA_BLOCKS, canonicalLocation, classifyLocation } from './location.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
-const locations = ['Saharsa City', 'Simri Bakhtiyarpur', 'Sonbarsa Raj', 'Saur Bazar', 'Mahishi', 'Nauhatta', 'Patarghat', 'Salkhua', 'Banma Itahri', 'Kahara'];
+const locations = SAHARSA_BLOCKS;
 const categories = ['सहरसा', 'राजनीति', 'अपराध', 'शिक्षा', 'रोजगार', 'स्वास्थ्य', 'खेल', 'व्यापार', 'गांव की खबरें', 'सरकारी योजनाएं', 'बिहार', 'देश', 'मौसम', 'अन्य'];
 const sensitive = /अपराध|हत्या|दुर्घटना|आरोप|बलात्कार|चोरी|पुलिस|राजनीति|घायल|मौत|मृत्यु|crime|death|accident|allegation/i;
 const collectionNames = { users: 'render_users', sessions: 'render_sessions', articles: 'render_articles', sources: 'render_news_sources', audit: 'render_audit_logs' };
 let activeDiscoveryPromise = null;
-const rssRegions = [...locations, 'Kosi Region', 'Bihar', 'National'];
+const rssRegions = [...RSS_REGIONS, 'Saharsa City', 'Patarghat', 'Banma Itahri'];
 const startupStages = new Set(['environment_validation', 'mongodb_initialization', 'http_initialization', 'post_listen_initialization']);
 
 function now() { return new Date().toISOString(); }
@@ -93,7 +94,7 @@ function isEnabled(source) { return source?.enabled === true || source?.enabled 
 function sourceDto(source) {
   return {
     id: source.id, name: source.name, url: source.url, type: source.type || 'RSS',
-    category: source.category || 'सहरसा', region: source.region || 'Saharsa City', enabled: isEnabled(source),
+    category: source.category || 'सहरसा', region: source.region || 'Saharsa Sadar', enabled: isEnabled(source),
     reliability: source.reliability ?? 50, lastFetched: source.last_fetched || null,
     lastSuccess: source.last_success || null, lastError: source.last_error || null,
     discoveredCount: Number(source.discovered_count) || 0, lastTestItemCount: Number(source.last_test_item_count) || 0,
@@ -121,20 +122,21 @@ async function ingestOneSource({ source, sources, articles, fetchFeed }) {
       const titleKey = normalizeTitle(title);
       const canonicalUrl = canonicalizeArticleUrl(item.link, feed.finalUrl || source.url);
       if (!titleKey || !canonicalUrl) continue;
-      if (source.region === 'National' && !/\b(bihar|saharsa|kosi|seemanchal)\b|बिहार|सहरसा|कोसी|सीमांचल/i.test(`${title} ${item.body || ''}`)) continue;
+      const classification = classifyLocation(`${title}\n${item.body || ''}`);
+      if (!classification.relevant) continue;
       const duplicate = await articles.findOne({ $or: [
         { canonical_url: canonicalUrl }, { source_url: canonicalUrl }, { rss_title_key: titleKey }, { title: titlePattern(title) }
       ] }, { projection: { id: 1 } });
       if (duplicate) { duplicates++; continue; }
 
       const timestamp = now();
-      const location = locations.includes(source.region) ? source.region : 'Saharsa City';
+      const location = classification.location;
       const row = {
         id: randomUUID(), title, slug: slugifyHindi(title), body: String(item.body || '').slice(0, 4000),
         summary: String(item.body || '').slice(0, 1200), seo_title: '', seo_description: '',
         source_url: canonicalUrl, source_name: source.name, category: source.category || 'सहरसा', location,
         featured_image: safeImageUrl(item.featuredImage, canonicalUrl) || '',
-        rss_region: source.region || location, rss_source_id: source.id || null, canonical_url: canonicalUrl, rss_title_key: titleKey,
+        rss_region: location, rss_source_id: source.id || null, canonical_url: canonicalUrl, rss_title_key: titleKey,
         source_published_at: item.publishedAt || null, discovered_at: timestamp,
         status: 'PENDING_REVIEW', verified: 0, author_id: null, created_at: timestamp, updated_at: timestamp, published_at: null
       };
@@ -351,7 +353,7 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed } =
   app.use(express.json({ limit: '1mb' }));
   app.use(session({ store: new MongoSessionStore(sessions), secret: env.SESSION_SECRET || 'dev-only-change-this-secret-before-deploy', resave: false, saveUninitialized: false, cookie: { httpOnly: true, sameSite: 'lax', secure: env.NODE_ENV === 'production', maxAge: 1000 * 60 * 60 * 12 } }));
   app.use('/api', rateLimit({ windowMs: 15 * 60 * 1000, limit: 600, standardHeaders: true, legacyHeaders: false }));
-  app.get('/admin', (_req, res) => res.sendFile(path.join(root, 'public', 'admin.html')));
+  app.get('/admin', (_req, res) => res.sendFile('admin.html', { root: path.join(root, 'public') }));
   app.use(express.static(path.join(root, 'public')));
 
   app.get('/api/health', async (_req, res) => {
@@ -448,9 +450,9 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed } =
     const title = text(req.body?.title);
     const body = text(req.body?.body);
     const category = String(req.body?.category || 'सहरसा');
-    const location = String(req.body?.location || 'Saharsa City');
+    const location = canonicalLocation(req.body?.location || locations[0]);
     if (title.length < 5 || !body || body.length < 20) return res.status(400).json({ error: 'शीर्षक (कम से कम 5 अक्षर) और विवरण (कम से कम 20 अक्षर) आवश्यक हैं।' });
-    if (!categories.includes(category) || !locations.includes(location)) return res.status(400).json({ error: 'अमान्य category या location।' });
+    if (!categories.includes(category) || !location || !ARTICLE_LOCATIONS.includes(location)) return res.status(400).json({ error: 'अमान्य category या location।' });
     const status = sensitive.test(`${title} ${body}`) ? 'NEEDS_VERIFICATION' : 'NEW';
     const imageValue = String(req.body?.featuredImage || '').trim();
     const featuredImage = safeImageUrl(imageValue);
@@ -486,10 +488,10 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed } =
       } else if (['imageCaption', 'imageAlt'].includes(key)) {
         updates[fields[key]] = String(req.body[key] || '').trim().slice(0, 200);
       } else {
-        updates[fields[key]] = key === 'title' || key === 'body' ? text(req.body[key]) : String(req.body[key]);
+        updates[fields[key]] = key === 'title' || key === 'body' ? text(req.body[key]) : key === 'location' ? canonicalLocation(req.body[key]) : String(req.body[key]);
       }
     }
-    if ((updates.category && !categories.includes(updates.category)) || (updates.location && !locations.includes(updates.location))) return res.status(400).json({ error: 'अमान्य category या location।' });
+    if ((updates.category && !categories.includes(updates.category)) || (updates.location !== undefined && (!updates.location || !ARTICLE_LOCATIONS.includes(updates.location)))) return res.status(400).json({ error: 'अमान्य category या location।' });
     if (!Object.keys(updates).length) return res.status(400).json({ error: 'अपडेट करने के लिए कोई मान्य field नहीं मिला।' });
     updates.updated_at = now();
     await articles.updateOne({ id: row.id }, { $set: updates });
@@ -669,7 +671,7 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed } =
   });
   app.get('/article/:slug', async (req, res) => {
     const row = await articles.findOne({ slug: req.params.slug, status: 'PUBLISHED' });
-    if (!row) return res.status(404).sendFile(path.join(root, 'public', 'not-found.html'));
+    if (!row) return res.status(404).sendFile('not-found.html', { root: path.join(root, 'public') });
     const article = articleRow(row);
     const description = article.seoDescription || article.summary || article.body.slice(0, 155);
     const origin = env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
@@ -697,7 +699,7 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed } =
   });
   app.get('/robots.txt', (_req, res) => res.type('text/plain').send(`User-agent: *\nAllow: /\nDisallow: /admin\nSitemap: ${env.PUBLIC_URL || `${_req.protocol}://${_req.get('host')}`}/sitemap.xml\n`));
   app.use('/api', (_req, res) => res.status(404).json({ error: 'API route नहीं मिला।' }));
-  app.get('/', (_req, res) => res.sendFile(path.join(root, 'public', 'index.html')));
+  app.get('/', (_req, res) => res.sendFile('index.html', { root: path.join(root, 'public') }));
   return app;
 }
 
@@ -724,7 +726,13 @@ export async function connectDatabase(env = process.env, { validated = false } =
   }
 }
 
-export function registerPostListenLifecycle({ server, client, processRef = process, log = message => console.info(message) } = {}) {
+export function registerPostListenLifecycle({
+  server,
+  client,
+  processRef = process,
+  log = message => console.info(message),
+  errorLog = message => console.error(message)
+} = {}) {
   if (!server || !client) {
     console.error(JSON.stringify({ event: 'post_listen_initialization_failed', errorCode: 'INVALID_LIFECYCLE_STATE' }));
     return;
@@ -747,7 +755,7 @@ export function registerPostListenLifecycle({ server, client, processRef = proce
     processRef.once('SIGTERM', () => shutdown('SIGTERM'));
     processRef.once('SIGINT', () => shutdown('SIGINT'));
   } catch (error) {
-    console.error(JSON.stringify({
+    errorLog(JSON.stringify({
       event: 'post_listen_initialization_failed',
       errorType: safeErrorType(error?.name),
       errorCode: safeDriverCode(error?.code) || 'SIGNAL_HANDLER_SETUP_FAILED'
@@ -757,7 +765,7 @@ export function registerPostListenLifecycle({ server, client, processRef = proce
   try {
     server.once('error', error => {
       const code = safeDriverCode(error?.code) || 'HTTP_RUNTIME_ERROR';
-      console.error(JSON.stringify({
+      errorLog(JSON.stringify({
         event: 'http_runtime_error',
         errorType: safeErrorType(error?.name),
         errorCode: code
@@ -765,7 +773,7 @@ export function registerPostListenLifecycle({ server, client, processRef = proce
       processRef.exitCode = 1;
     });
   } catch (error) {
-    console.error(JSON.stringify({
+    errorLog(JSON.stringify({
       event: 'post_listen_initialization_failed',
       errorType: safeErrorType(error?.name),
       errorCode: safeDriverCode(error?.code) || 'SERVER_ERROR_HANDLER_SETUP_FAILED'
