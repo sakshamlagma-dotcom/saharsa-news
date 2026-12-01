@@ -65,8 +65,42 @@ const rssFetcher = async url => {
   if (url.includes('invalid-feed.example.test')) throw new RssFeedError('INVALID_FEED', 'Response is not an RSS or Atom feed.');
   return { title: 'Test feed', items: testFeedItems, finalUrl: url };
 };
+const generatedGeminiDraft = {
+  headline: 'सहरसा में समाचार से जुड़ी नई पहल',
+  summary: 'स्रोत के अनुसार जिले में एक नई पहल शुरू हुई।',
+  body: 'स्रोत में जिले की नई पहल का विवरण दिया गया है। आगे की जानकारी संबंधित विभाग से सत्यापित की जानी चाहिए।',
+  seoTitle: 'सहरसा में नई पहल की जानकारी',
+  seoDescription: 'सहरसा जिले में शुरू हुई पहल और उसके स्रोत-आधारित विवरण की खबर।',
+  category: 'शिक्षा',
+  location: 'Unknown',
+  needsVerification: ['कार्यक्रम की तारीख मूल स्रोत से जाँचें।']
+};
+const accidentGeminiDraft = {
+  headline: 'सहरसा में सड़क दुर्घटना की स्रोत-आधारित खबर',
+  summary: 'स्रोत में सड़क दुर्घटना का संक्षिप्त विवरण दिया गया है।',
+  body: 'सहरसा में हुई सड़क दुर्घटना की जानकारी स्रोत में दी गई है। घटना और संबंधित तथ्यों की पुष्टि संपादक को मूल स्रोत से करनी होगी।',
+  seoTitle: 'सहरसा सड़क दुर्घटना की जानकारी',
+  seoDescription: 'सहरसा में हुई सड़क दुर्घटना के बारे में स्रोत-आधारित जानकारी।',
+  category: 'अपराध',
+  location: 'Unknown',
+  needsVerification: ['घटना का विवरण और तारीख मूल स्रोत से सत्यापित करें।']
+};
+let geminiMock = async (_url, options) => {
+  const prompt = JSON.parse(options.body).contents[0].parts[0].text;
+  const result = prompt.includes('दुर्घटना') ? accidentGeminiDraft : generatedGeminiDraft;
+  return new Response(JSON.stringify({
+    candidates: [{ content: { parts: [{ text: JSON.stringify(result) }] } }]
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+};
+const geminiCalls = [];
+const geminiFetcher = async (url, options) => {
+  geminiCalls.push({ url, options });
+  return geminiMock(url, options);
+};
 const cloudinaryTestSecret = 'integration-test-cloudinary-secret';
-const app = createApp({ db, rssFetcher, env: { ...process.env, NODE_ENV: 'test', SESSION_SECRET: 'integration-test-session-secret-0123456789', AUTOMATION_TOKEN: 'integration-test-automation-token', CLOUDINARY_CLOUD_NAME: 'integration-test-cloud', CLOUDINARY_API_KEY: 'integration-test-api-key', CLOUDINARY_API_SECRET: cloudinaryTestSecret } });
+const geminiTestSecret = 'integration-test-gemini-secret';
+const appEnv = { ...process.env, NODE_ENV: 'test', SESSION_SECRET: 'integration-test-session-secret-0123456789', AUTOMATION_TOKEN: 'integration-test-automation-token', GEMINI_API_KEY: geminiTestSecret, AI_MODEL: 'gemini-2.5-flash', CLOUDINARY_CLOUD_NAME: 'integration-test-cloud', CLOUDINARY_API_KEY: 'integration-test-api-key', CLOUDINARY_API_SECRET: cloudinaryTestSecret };
+const app = createApp({ db, rssFetcher, geminiFetcher, env: appEnv });
 const server = app.listen(0, '127.0.0.1');
 await new Promise((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
 const base = `http://127.0.0.1:${server.address().port}`;
@@ -88,6 +122,8 @@ try {
   assert.deepEqual(config.locations, ['Saharsa Sadar', 'Kahara', 'Simri Bakhtiyarpur', 'Sonbarsa Raj', 'Saur Bazar', 'Mahishi', 'Nauhatta', 'Paterghat', 'Salkhua', 'Banma Itahari']);
   assert.ok(config.rssRegions.includes('Supaul'));
   assert.ok(config.rssRegions.includes('National'));
+  assert.equal(config.integrations.ai, true);
+  assert.equal(JSON.stringify(config).includes(geminiTestSecret), false, 'public config does not disclose the Gemini secret');
   const adminPage = await fetch(`${base}/admin`);
   assert.equal(adminPage.status, 200);
   const adminHtml = await adminPage.text();
@@ -96,6 +132,8 @@ try {
   assert.match(adminPage.headers.get('content-security-policy'), /connect-src 'self' https:\/\/api\.cloudinary\.com/, 'the admin image uploader can connect to Cloudinary');
   assert.equal((await request('/api/sources')).status, 401, 'RSS management requires an authenticated SUPER_ADMIN');
   assert.equal((await request('/api/media/sign', { method: 'POST' })).status, 401, 'Cloudinary upload signing requires an authenticated newsroom user');
+  assert.equal((await request('/api/ai/draft/not-yet-logged-in', { method: 'POST' })).status, 401, 'Gemini generation requires an authenticated newsroom user');
+  assert.equal(geminiCalls.length, 0, 'unauthenticated requests never call Gemini');
 
   const first = await request('/api/auth/me');
   assert.equal((await first.json()).setupRequired, true);
@@ -208,12 +246,125 @@ try {
   assert.equal((await publicAfterDiscovery.json()).some(item => rssStories.some(story => story.id === item.id)), false, 'discovery does not publish articles');
   const repeatedDiscovery = await request('/api/ingest', { method: 'POST' });
   assert.equal((await repeatedDiscovery.json()).added, 0, 'canonical/title duplicates are skipped');
+  const schoolStory = rssStories.find(item => !item.title.includes('दुर्घटना'));
+  assert.ok(schoolStory);
+  appEnv.GEMINI_API_KEY = '';
+  const missingGeminiSecret = await request(`/api/ai/draft/${schoolStory.id}`, { method: 'POST' });
+  assert.equal(missingGeminiSecret.status, 503, 'draft generation fails clearly when the server-side secret is absent');
+  appEnv.GEMINI_API_KEY = geminiTestSecret;
+  assert.equal(geminiCalls.length, 0, 'missing-secret requests do not call the provider');
+  const generatedResponse = await request(`/api/ai/draft/${schoolStory.id}`, { method: 'POST' });
+  assert.equal(generatedResponse.status, 201);
+  const generatedRecord = await generatedResponse.json();
+  assert.equal(generatedRecord.status, 'NEEDS_EDITOR_REVIEW');
+  assert.equal(generatedRecord.draft.location, schoolStory.location, 'the generated location is grounded in the saved event classification');
+  assert.equal(generatedRecord.draft.seoTitle, generatedGeminiDraft.seoTitle);
+  assert.equal(geminiCalls.at(-1).options.headers['x-goog-api-key'], geminiTestSecret);
+  assert.equal(geminiCalls.at(-1).options.body.includes(geminiTestSecret), false, 'the secret is sent only in the server-side header');
+  assert.equal(JSON.stringify(generatedRecord).includes(geminiTestSecret), false, 'the Gemini secret is never returned to the dashboard');
+  const storedDraft = await db.collection('render_ai_drafts').findOne({ id: generatedRecord.id });
+  assert.equal(storedDraft.status, 'NEEDS_EDITOR_REVIEW');
+  assert.equal(storedDraft.article_id, schoolStory.id);
+  assert.equal((await request(`/api/articles/${schoolStory.id}/ai-draft`)).status, 200, 'saved drafts can be reopened after refresh');
+  assert.equal((await request(`/api/articles/${schoolStory.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'APPROVED' }) })).status, 422, 'pending AI drafts cannot bypass Admin review');
+  assert.equal((await request(`/api/articles/${schoolStory.id}`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'stale source edit' })
+  })).status, 409, 'the source article cannot change underneath a pending AI draft');
+
+  const editorPassword = 'integration-editor-password-123';
+  await db.collection('render_users').insertOne({
+    id: 'ai-editor-test-user', email: 'ai-editor@example.test', password_hash: await bcrypt.hash(editorPassword, 4),
+    role: 'EDITOR', created_at: new Date().toISOString()
+  });
+  const aiEditorLogin = await fetch(`${base}/api/auth/login`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email: 'ai-editor@example.test', password: editorPassword })
+  });
+  assert.equal(aiEditorLogin.status, 200);
+  const editorCookie = aiEditorLogin.headers.get('set-cookie').split(';')[0];
+  const editorApproval = await fetch(`${base}/api/ai/drafts/${generatedRecord.id}/status`, {
+    method: 'POST', headers: { cookie: editorCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ status: 'APPROVED' })
+  });
+  assert.equal(editorApproval.status, 403, 'only ADMIN/SUPER_ADMIN can approve AI drafts');
+
+  const editedDraft = {
+    ...generatedRecord.draft, headline: 'सहरसा विद्यालय की संपादित पहल',
+    seoTitle: 'सहरसा विद्यालय की संपादित SEO हेडलाइन'
+  };
+  const savedEdit = await request(`/api/ai/drafts/${generatedRecord.id}`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ draft: editedDraft })
+  });
+  assert.equal((await savedEdit.json()).draft.headline, editedDraft.headline);
+  const rejected = await request(`/api/ai/drafts/${generatedRecord.id}/status`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'REJECTED' })
+  });
+  assert.equal((await rejected.json()).status, 'REJECTED');
+  assert.equal((await db.collection('render_articles').findOne({ id: schoolStory.id })).status, 'PENDING_REVIEW', 'rejected drafts leave the source article unchanged');
+
+  const approvedDraftResponse = await request(`/api/ai/draft/${schoolStory.id}`, { method: 'POST' });
+  const approvedDraftRecord = await approvedDraftResponse.json();
+  const approvedDraftResult = await request(`/api/ai/drafts/${approvedDraftRecord.id}/status`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'APPROVED' })
+  });
+  assert.equal(approvedDraftResult.status, 200);
+  const approvedDraft = await approvedDraftResult.json();
+  assert.equal(approvedDraft.draft.status, 'APPROVED');
+  assert.equal(approvedDraft.article.status, 'APPROVED');
+  assert.equal(approvedDraft.article.title, generatedGeminiDraft.headline);
+  assert.equal(approvedDraft.article.seoTitle, generatedGeminiDraft.seoTitle);
+  const editorCannotEditApprovedAiStory = await fetch(`${base}/api/articles/${schoolStory.id}`, {
+    method: 'PATCH', headers: { cookie: editorCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'अनधिकृत बदलाव' })
+  });
+  assert.equal(editorCannotEditApprovedAiStory.status, 403, 'editors cannot alter AI content after Admin approval');
+  const publicBeforePublish = await request('/api/public/articles').then(response => response.json());
+  assert.equal(publicBeforePublish.some(item => item.id === schoolStory.id), false, 'Admin approval does not publish AI content');
+  assert.equal((await request(`/api/articles/${schoolStory.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'PUBLISHED' }) })).status, 200);
+  assert.equal((await request('/api/public/articles').then(response => response.json())).some(item => item.id === schoolStory.id), true, 'publishing is allowed only after Admin approval');
+
   const accidentStory = rssStories.find(item => item.title.includes('दुर्घटना'));
   assert.ok(accidentStory);
-  const unverifiedApproval = await request(`/api/articles/${accidentStory.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'APPROVED' }) });
-  assert.equal(unverifiedApproval.status, 422, 'sensitive RSS articles require a human verification step');
+  const sensitiveDraftResponse = await request(`/api/ai/draft/${accidentStory.id}`, { method: 'POST' });
+  const sensitiveDraft = await sensitiveDraftResponse.json();
+  assert.equal(sensitiveDraftResponse.status, 201);
+  const unverifiedApproval = await request(`/api/ai/drafts/${sensitiveDraft.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'APPROVED' }) });
+  assert.equal(unverifiedApproval.status, 422, 'sensitive AI drafts require human verification before Admin approval');
+  assert.equal((await request(`/api/articles/${accidentStory.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'APPROVED' }) })).status, 422, 'sensitive RSS articles cannot bypass verification or AI review');
   assert.equal((await request(`/api/articles/${accidentStory.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'VERIFIED' }) })).status, 200);
-  assert.equal((await request(`/api/articles/${accidentStory.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'APPROVED' }) })).status, 200);
+  assert.equal((await request(`/api/ai/drafts/${sensitiveDraft.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'APPROVED' }) })).status, 200);
+  assert.equal((await request(`/api/articles/${accidentStory.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'PUBLISHED' }) })).status, 200);
+
+  const providerErrorStoryId = 'gemini-provider-error-fixture';
+  const providerErrorStory = await db.collection('render_articles').findOne({ id: schoolStory.id });
+  delete providerErrorStory._id;
+  await db.collection('render_articles').insertOne({
+    ...providerErrorStory, id: providerErrorStoryId, slug: providerErrorStoryId,
+    source_url: 'https://news.example.test/gemini-provider-error-fixture',
+    status: 'PENDING_REVIEW', ai_draft_id: null, published_at: null
+  });
+  geminiMock = async () => new Response('', { status: 429, headers: { 'retry-after': '45' } });
+  const quotaResponse = await request(`/api/ai/draft/${providerErrorStoryId}`, { method: 'POST' });
+  assert.equal(quotaResponse.status, 429);
+  assert.equal(quotaResponse.headers.get('retry-after'), '45');
+  assert.equal((await quotaResponse.json()).code, 'QUOTA_EXCEEDED');
+  geminiMock = async () => new Response('not json', { status: 200 });
+  const invalidResponse = await request(`/api/ai/draft/${providerErrorStoryId}`, { method: 'POST' });
+  assert.equal(invalidResponse.status, 502);
+  assert.equal((await invalidResponse.json()).code, 'INVALID_RESPONSE');
+  geminiMock = async () => { throw new DOMException('timeout', 'TimeoutError'); };
+  const timeoutResponse = await request(`/api/ai/draft/${providerErrorStoryId}`, { method: 'POST' });
+  assert.equal(timeoutResponse.status, 504);
+  const timeoutBody = await timeoutResponse.text();
+  assert.match(timeoutBody, /TIMEOUT/);
+  assert.equal(timeoutBody.includes(geminiTestSecret), false);
+  geminiMock = async () => { throw new TypeError('upstream network detail must not be exposed'); };
+  const networkResponse = await request(`/api/ai/draft/${providerErrorStoryId}`, { method: 'POST' });
+  assert.equal(networkResponse.status, 502);
+  const networkBody = await networkResponse.text();
+  assert.match(networkBody, /NETWORK_ERROR/);
+  assert.equal(networkBody.includes('upstream network detail'), false);
+
   const automationStatus = await request('/api/automation/status');
   assert.equal(automationStatus.status, 200);
   assert.equal((await automationStatus.json()).schedulerReady, true);

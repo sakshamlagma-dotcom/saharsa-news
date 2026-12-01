@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canonicalizeArticleUrl, feedErrorMessage, fetchRssFeed, normalizeTitle, safeImageUrl, validateFeedUrl } from './rss.js';
 import { ARTICLE_LOCATIONS, RSS_REGIONS, SAHARSA_BLOCKS, canonicalLocation, classifyLocation } from './location.js';
+import { GeminiApiError, generateGeminiDraft, resolveGeminiModel, validateGeminiDraft } from './worker/src/gemini.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const locations = SAHARSA_BLOCKS;
@@ -35,6 +36,12 @@ function articleRow(row) {
     region: row.rss_region || row.location, sourcePublishedAt: row.source_published_at || null, discoveredAt: row.discovered_at || null,
     verified: Boolean(row.verified), authorId: row.author_id || null, createdAt: row.created_at,
     updatedAt: row.updated_at, publishedAt: row.published_at || null
+  } : null;
+}
+function aiDraftRow(row) {
+  return row ? {
+    id: row.id, articleId: row.article_id, provider: row.provider, model: row.model,
+    draft: row.draft, status: row.status, createdAt: row.created_at, updatedAt: row.updated_at
   } : null;
 }
 function parseBoolean(value) {
@@ -303,7 +310,7 @@ class MongoSessionStore extends session.Store {
   }
 }
 
-export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed } = {}) {
+export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, geminiFetcher = fetch } = {}) {
   if (!db) throw new Error('A connected MongoDB database is required.');
   if (env.NODE_ENV === 'production' && (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32)) {
     throw new Error('Set a SESSION_SECRET of at least 32 characters in production.');
@@ -314,10 +321,12 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed } =
   const articles = db.collection(collectionNames.articles);
   const sources = db.collection(collectionNames.sources);
   const auditLogs = db.collection(collectionNames.audit);
+  const aiDrafts = db.collection('render_ai_drafts');
   const automationJobs = db.collection('render_automation_jobs');
   const settings = db.collection('render_settings');
   const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHeaders: true, legacyHeaders: false });
   const rssTestLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHeaders: true, legacyHeaders: false });
+  const aiDraftLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false });
   const automationLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false });
   const countEnabledSources = () => sources.countDocuments({ enabled: enabledFilter() });
   const addAudit = async (req, action, entity, id, details = {}) => {
@@ -364,7 +373,7 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed } =
       res.status(503).json({ status: 'error', database: 'mongodb', time: now() });
     }
   });
-  app.get('/api/config', async (_req, res) => res.json({ siteName: env.SITE_NAME || 'Saharsa News', tagline: 'सहरसा की हर खबर, सबसे पहले।', locations, categories, rssRegions, integrations: { rss: Boolean(await countEnabledSources() || env.RSS_FEEDS?.trim()), ai: Boolean(env.GEMINI_API_KEY || env.OPENAI_API_KEY), cloudinary: Boolean(env.CLOUDINARY_CLOUD_NAME && env.CLOUDINARY_API_KEY && env.CLOUDINARY_API_SECRET), facebook: Boolean(env.META_PAGE_ACCESS_TOKEN && env.META_PAGE_ID), instagram: Boolean(env.INSTAGRAM_ACCOUNT_ID && env.META_PAGE_ACCESS_TOKEN) } }));
+  app.get('/api/config', async (_req, res) => res.json({ siteName: env.SITE_NAME || 'Saharsa News', tagline: 'सहरसा की हर खबर, सबसे पहले।', locations, articleLocations: ARTICLE_LOCATIONS, categories, rssRegions, integrations: { rss: Boolean(await countEnabledSources() || env.RSS_FEEDS?.trim()), ai: Boolean(env.GEMINI_API_KEY), cloudinary: Boolean(env.CLOUDINARY_CLOUD_NAME && env.CLOUDINARY_API_KEY && env.CLOUDINARY_API_SECRET), facebook: Boolean(env.META_PAGE_ACCESS_TOKEN && env.META_PAGE_ID), instagram: Boolean(env.INSTAGRAM_ACCOUNT_ID && env.META_PAGE_ACCESS_TOKEN) } }));
   app.post('/api/media/sign', requireRole('SUPER_ADMIN', 'ADMIN', 'EDITOR'), (req, res) => {
     if (!env.CLOUDINARY_CLOUD_NAME || !env.CLOUDINARY_API_KEY || !env.CLOUDINARY_API_SECRET) {
       return res.status(503).json({ error: 'Cloudinary image uploads are not configured.' });
@@ -446,6 +455,102 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed } =
     const [total, rows] = await Promise.all([articles.countDocuments(filter), articles.find(filter).sort({ created_at: -1 }).skip((page - 1) * limit).limit(limit).toArray()]);
     res.json({ items: rows.map(articleRow), page, limit, total });
   });
+  app.get('/api/articles/:id/ai-draft', requireRole('SUPER_ADMIN', 'ADMIN', 'EDITOR'), async (req, res) => {
+    const article = await articles.findOne({ id: req.params.id });
+    if (!article) return res.sendStatus(404);
+    const rows = await aiDrafts.find({
+      article_id: article.id, status: { $in: ['NEEDS_EDITOR_REVIEW', 'APPROVING'] }
+    }).sort({ created_at: -1 }).limit(1).toArray();
+    if (!rows[0]) return res.sendStatus(404);
+    res.json(aiDraftRow(rows[0]));
+  });
+  app.post('/api/ai/draft/:id', requireRole('SUPER_ADMIN', 'ADMIN', 'EDITOR'), aiDraftLimiter, async (req, res) => {
+    const article = await articles.findOne({ id: req.params.id });
+    if (!article) return res.sendStatus(404);
+    if (!['NEW', 'VERIFIED', 'PENDING_REVIEW', 'NEEDS_VERIFICATION'].includes(article.status)) {
+      return res.status(409).json({ error: 'इस खबर की मौजूदा स्थिति में नया AI draft नहीं बनाया जा सकता।' });
+    }
+    try {
+      const classification = classifyLocation(`${article.title}\n${article.body}`);
+      const trustedLocation = ARTICLE_LOCATIONS.includes(classification.location) && classification.location !== 'Unknown'
+        ? classification.location
+        : ARTICLE_LOCATIONS.includes(article.location) ? article.location : 'Unknown';
+      const model = resolveGeminiModel(env.AI_MODEL);
+      const draft = await generateGeminiDraft({
+        article: { title: article.title, body: article.body, sourceName: article.source_name, sourceUrl: article.source_url },
+        apiKey: env.GEMINI_API_KEY, model, categories, locations: ARTICLE_LOCATIONS, trustedLocation, fetchImpl: geminiFetcher
+      });
+      const record = {
+        id: randomUUID(), article_id: article.id, provider: 'gemini', model, draft,
+        status: 'NEEDS_EDITOR_REVIEW', created_at: now(), updated_at: now()
+      };
+      await aiDrafts.insertOne(record);
+      await addAudit(req, 'ai_draft_generated', 'article', article.id, { draftId: record.id });
+      res.status(201).json(aiDraftRow(record));
+    } catch (error) {
+      if (!(error instanceof GeminiApiError)) throw error;
+      if (error.retryAfter && /^\d{1,5}$/.test(error.retryAfter)) res.set('Retry-After', error.retryAfter);
+      res.status(error.status).json({ error: error.message, code: error.code, retryAfter: error.retryAfter });
+    }
+  });
+  app.patch('/api/ai/drafts/:id', requireRole('SUPER_ADMIN', 'ADMIN', 'EDITOR'), async (req, res) => {
+    const row = await aiDrafts.findOne({ id: req.params.id });
+    if (!row) return res.sendStatus(404);
+    if (row.status !== 'NEEDS_EDITOR_REVIEW') return res.status(409).json({ error: 'यह draft अब edit नहीं किया जा सकता।' });
+    let draft;
+    try {
+      draft = validateGeminiDraft(req.body?.draft, { categories, locations: ARTICLE_LOCATIONS });
+    } catch (error) {
+      if (!(error instanceof GeminiApiError)) throw error;
+      return res.status(error.status).json({ error: error.message, code: error.code });
+    }
+    await aiDrafts.updateOne({ id: row.id, status: 'NEEDS_EDITOR_REVIEW' }, { $set: { draft, updated_at: now() } });
+    await addAudit(req, 'ai_draft_edited', 'article', row.article_id, { draftId: row.id });
+    res.json(aiDraftRow(await aiDrafts.findOne({ id: row.id })));
+  });
+  app.post('/api/ai/drafts/:id/status', requireRole('SUPER_ADMIN', 'ADMIN'), async (req, res) => {
+    const record = await aiDrafts.findOne({ id: req.params.id });
+    if (!record) return res.sendStatus(404);
+    const action = String(req.body?.status || '');
+    if (!['APPROVED', 'REJECTED'].includes(action)) return res.status(400).json({ error: 'अमान्य AI draft status।' });
+    if (!['NEEDS_EDITOR_REVIEW', 'APPROVING'].includes(record.status)) return res.status(409).json({ error: 'यह AI draft पहले ही review हो चुका है।' });
+    if (action === 'REJECTED') {
+      if (record.status !== 'NEEDS_EDITOR_REVIEW') return res.status(409).json({ error: 'यह draft review के दौरान approve हो रहा है; इसे अभी reject नहीं किया जा सकता।' });
+      const rejected = await aiDrafts.updateOne({ id: record.id, status: record.status }, { $set: { status: 'REJECTED', updated_at: now() } });
+      if (!rejected.matchedCount) return res.status(409).json({ error: 'Draft review के दौरान बदल गया है। Refresh करके पुनः प्रयास करें।' });
+      await addAudit(req, 'ai_draft_rejected', 'article', record.article_id, { draftId: record.id });
+      return res.json(aiDraftRow(await aiDrafts.findOne({ id: record.id })));
+    }
+
+    const article = await articles.findOne({ id: record.article_id });
+    if (!article) return res.status(409).json({ error: 'मूल खबर अब उपलब्ध नहीं है।' });
+    let draft;
+    try {
+      draft = validateGeminiDraft(record.draft, { categories, locations: ARTICLE_LOCATIONS });
+    } catch (error) {
+      if (!(error instanceof GeminiApiError)) throw error;
+      return res.status(409).json({ error: 'AI draft को approve करने से पहले सभी fields सही करें।', code: error.code });
+    }
+    const verifiedForApproval = article.status === 'VERIFIED' ||
+      (article.status === 'APPROVED' && article.ai_draft_id === record.id && Boolean(article.verified));
+    if (sensitive.test(`${article.title} ${article.body} ${draft.headline} ${draft.body}`) && !verifiedForApproval) {
+      return res.status(422).json({ error: 'संवेदनशील खबर के लिए पहले संपादक द्वारा स्रोत और तथ्यों का verification जरूरी है।' });
+    }
+    if (record.status === 'NEEDS_EDITOR_REVIEW') {
+      const claimed = await aiDrafts.updateOne({ id: record.id, status: 'NEEDS_EDITOR_REVIEW' }, { $set: { status: 'APPROVING', updated_at: now() } });
+      if (!claimed.matchedCount) return res.status(409).json({ error: 'यह draft किसी अन्य reviewer ने बदल दिया है। Refresh करके पुनः प्रयास करें।' });
+    }
+    const updatedArticle = await articles.updateOne({ id: article.id, status: article.status }, { $set: {
+      title: draft.headline, slug: slugifyHindi(draft.headline), summary: draft.summary, body: draft.body,
+      seo_title: draft.seoTitle, seo_description: draft.seoDescription, category: draft.category,
+      location: draft.location, status: 'APPROVED', verified: 1, ai_draft_id: record.id, updated_at: now()
+    } });
+    if (!updatedArticle.matchedCount) return res.status(409).json({ error: 'मूल खबर बदल गई है। Refresh करके पुनः प्रयास करें।' });
+    const finalizedDraft = await aiDrafts.updateOne({ id: record.id, status: 'APPROVING' }, { $set: { status: 'APPROVED', updated_at: now() } });
+    if (!finalizedDraft.matchedCount) return res.status(409).json({ error: 'Draft approval पूरा नहीं हुआ। Refresh करके approval दोबारा जाँचें।' });
+    await addAudit(req, 'ai_draft_approved', 'article', article.id, { draftId: record.id });
+    res.json({ draft: aiDraftRow(await aiDrafts.findOne({ id: record.id })), article: articleRow(await articles.findOne({ id: article.id })) });
+  });
   app.post('/api/articles', requireAuth, async (req, res) => {
     const title = text(req.body?.title);
     const body = text(req.body?.body);
@@ -470,6 +575,11 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed } =
   app.patch('/api/articles/:id', requireRole('SUPER_ADMIN', 'ADMIN', 'EDITOR'), async (req, res) => {
     const row = await articles.findOne({ id: req.params.id });
     if (!row) return res.sendStatus(404);
+    const activeAiDraft = await aiDrafts.findOne({ article_id: row.id, status: { $in: ['NEEDS_EDITOR_REVIEW', 'APPROVING'] } });
+    if (activeAiDraft) return res.status(409).json({ error: 'AI review के दौरान मूल खबर नहीं बदली जा सकती। पहले AI draft edit, approve या reject करें।' });
+    if (row.ai_draft_id && !['SUPER_ADMIN', 'ADMIN'].includes(req.session.user.role)) {
+      return res.status(403).json({ error: 'AI-approved खबर में बदलाव के लिए Admin अनुमति जरूरी है।' });
+    }
     const allowed = ['title', 'body', 'summary', 'seoTitle', 'seoDescription', 'category', 'location', 'featuredImage', 'imageCaption', 'imageAlt', 'isFeatured', 'isBreaking', 'isTrending'];
     const fields = {
       title: 'title', body: 'body', summary: 'summary', seoTitle: 'seo_title', seoDescription: 'seo_description',
@@ -504,7 +614,15 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed } =
     const action = String(req.body?.status || '');
     const allowed = ['VERIFIED', 'APPROVED', 'REJECTED', 'PUBLISHED'];
     if (!allowed.includes(action)) return res.status(400).json({ error: 'अमान्य status।' });
+    if (['APPROVED', 'PUBLISHED'].includes(action)) {
+      const activeDraft = await aiDrafts.findOne({ article_id: row.id, status: { $in: ['NEEDS_EDITOR_REVIEW', 'APPROVING'] } });
+      if (activeDraft) return res.status(422).json({ error: 'AI draft को Admin द्वारा review किए बिना खबर approve/publish नहीं हो सकती।' });
+    }
     if (action === 'PUBLISHED' && row.status !== 'APPROVED') return res.status(422).json({ error: 'पहले खबर को APPROVED करना जरूरी है।' });
+    if (action === 'PUBLISHED' && row.ai_draft_id) {
+      const approvedDraft = await aiDrafts.findOne({ id: row.ai_draft_id, status: 'APPROVED' });
+      if (!approvedDraft) return res.status(422).json({ error: 'AI draft के Admin approval के बाद ही खबर प्रकाशित हो सकती है।' });
+    }
     if (action === 'APPROVED' && sensitive.test(`${row.title} ${row.body}`) && row.status !== 'VERIFIED') return res.status(422).json({ error: 'संवेदनशील खबर के लिए पहले संपादक द्वारा सत्यापन जरूरी है।' });
     const changes = { status: action, verified: ['VERIFIED', 'APPROVED', 'PUBLISHED'].includes(action) ? 1 : row.verified, updated_at: now() };
     if (action === 'PUBLISHED') changes.published_at = now();

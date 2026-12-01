@@ -10,7 +10,7 @@ Hindi-first local newsroom. Read-only checks on 2026-12-01 found that `https://s
 
 1. **Foundation (Cloudflare target):** first-admin setup, login/session, roles, Atlas-backed articles/sources/audit, dashboard and public pages.
 2. **Discovery:** limited RSS/Atom fetch, Saharsa relevance and deterministic deduplication, scheduled Worker/GitHub triggers, retry and job history. Items remain unverified.
-3. **AI/image starter:** editor-triggered Gemini draft stored for review and signed Cloudinary image upload. AI never verifies or publishes.
+3. **AI/image starter:** editor-triggered, source-grounded Gemini draft saved for human review, editable with category/location/SEO fields, and gated by Admin approval before the separate publish action; signed Cloudinary image upload.
 4. **Owned publishing:** public article pages, sitemap, News sitemap, RSS and SEO metadata. Editors progress articles through VERIFIED → APPROVED → PUBLISHED.
 5. **Social publishing (pending):** official Meta API queue, eligibility/token status, retries and audit history.
 6. **Reels (pending):** licensed assets, Hindi TTS, subtitles, FFmpeg templates and gated publishing.
@@ -34,7 +34,7 @@ The SQLite migration script is retained for explicitly planned imports; it does 
 - First SUPER_ADMIN setup, role checks, admin login and login-attempt throttling.
 - Manual and scheduled RSS ingestion with bounded feed batches, local relevance classification, hash-based duplicate key and job/error records.
 - Human-gated article status transitions; sensitive stories cannot use the standard approval path.
-- Editor-triggered Gemini drafts and signed Cloudinary uploads (only active when secrets are configured).
+- Editor-triggered Gemini drafts, server-side secret handling, editable persisted drafts, human/Admin review gates and signed Cloudinary uploads (only active when secrets are configured).
 - Automation pause/resume control, source enable/disable, latest job state in admin UI.
 - GitHub Actions deploy and scheduled discovery workflow.
 
