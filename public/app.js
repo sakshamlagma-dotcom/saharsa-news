@@ -4,6 +4,7 @@ let storyFilter = 'all';
 let isSetup = false;
 let isSuperAdmin = false;
 let currentUser = null;
+let appConfig = null;
 let inboxCounts = { all: 0, review: 0, draft: 0, approved: 0 };
 let readyToPublishCount = 0;
 let storyPage = 1;
@@ -150,6 +151,68 @@ function populateSelect(select, values, selected = '') {
   if (values.includes(selected)) select.value = selected;
 }
 
+function aiDraftValues() {
+  return {
+    headline: $('#ai-title').value,
+    summary: $('#ai-summary').value,
+    body: $('#ai-body').value,
+    category: $('#ai-category').value,
+    location: $('#ai-location').value,
+    seoTitle: $('#ai-seo-title').value,
+    seoDescription: $('#ai-seo-description').value,
+    needsVerification: $('#ai-verification').value.split(/\r?\n/).map(value => value.trim()).filter(Boolean)
+  };
+}
+
+function showAiDraft(record) {
+  const draft = record.draft;
+  const form = $('#ai-draft-form');
+  form.dataset.id = record.id;
+  form.dataset.articleId = record.articleId;
+  $('#ai-title').value = draft.headline || '';
+  $('#ai-summary').value = draft.summary || '';
+  $('#ai-body').value = draft.body || '';
+  populateSelect($('#ai-category'), appConfig.categories, draft.category);
+  populateSelect($('#ai-location'), [...new Set([...appConfig.locations, ...appConfig.articleLocations])], draft.location);
+  $('#ai-seo-title').value = draft.seoTitle || '';
+  $('#ai-seo-description').value = draft.seoDescription || '';
+  $('#ai-verification').value = (draft.needsVerification || []).join('\n');
+  $('#ai-facts').textContent = draft.needsVerification?.length
+    ? 'सत्यापन जरूरी: ' + draft.needsVerification.join(' · ')
+    : 'Model ने अतिरिक्त तथ्य नहीं बताए; फिर भी हर तथ्य मूल स्रोत से जाँचें।';
+  const canApprove = ['SUPER_ADMIN', 'ADMIN'].includes(currentUser?.role);
+  $('#ai-approve').hidden = !canApprove;
+  $('#ai-reject').hidden = !canApprove;
+  $('#ai-dialog').showModal();
+}
+
+async function saveAiDraft({ quiet = false } = {}) {
+  const form = $('#ai-draft-form');
+  const response = await fetch(`/api/ai/drafts/${form.dataset.id}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ draft: aiDraftValues() })
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    toast(data.error || 'AI draft सहेजा नहीं गया।');
+    return false;
+  }
+  if (!quiet) toast('AI draft सहेजा गया; यह अभी प्रकाशित नहीं है।');
+  return true;
+}
+
+async function openAiDraft(articleId) {
+  let response = await fetch(`/api/articles/${articleId}/ai-draft`);
+  if (response.status === 404) response = await fetch(`/api/ai/draft/${articleId}`, { method: 'POST' });
+  const data = await response.json();
+  if (!response.ok) {
+    const retry = data.retryAfter ? ` ${data.retryAfter} सेकंड बाद पुनः प्रयास करें।` : '';
+    throw new Error((data.error || 'AI draft नहीं बन पाया।') + retry);
+  }
+  showAiDraft(data);
+}
+
 function renderSources(sources, config) {
   const enabled = sources.filter(source => source.enabled).length;
   $('#source-count').innerHTML = `${[enabled > 0, config.integrations.ai, config.integrations.facebook, config.integrations.instagram, config.integrations.cloudinary].filter(Boolean).length}<span class="unit"> / 5</span>`;
@@ -211,11 +274,14 @@ async function load() {
     const [articlesResponse, configResponse, dashboardResponse, sourcesResponse, automationResponse] = responses;
     if (!articlesResponse.ok || !configResponse.ok || !dashboardResponse.ok || (isSuperAdmin && (!sourcesResponse.ok || !automationResponse.ok))) throw new Error('Dashboard data unavailable');
     const [articleResult, config, dashboard] = await Promise.all([articlesResponse.json(), configResponse.json(), dashboardResponse.json()]);
+    appConfig = config;
     stories = articleResult.items.map(article => ({ ...article, status: toUiStatus(article.status) }));
     storyPage = articleResult.page || 1;
     storyTotal = Number(articleResult.total) || 0;
     inboxCounts = dashboard.inbox || { all: articleResult.total, review: dashboard.pending, draft: dashboard.drafts, approved: dashboard.approved + dashboard.published };
     readyToPublishCount = Number(dashboard.approved) || 0;
+    populateSelect($('#ai-category'), config.categories, 'सहरसा');
+    populateSelect($('#ai-location'), [...new Set([...config.locations, ...(config.articleLocations || [])])], config.locations[0]);
     if (isSuperAdmin) {
       const sources = await sourcesResponse.json();
       renderSources(sources, config);
@@ -364,16 +430,12 @@ $('#story-list').addEventListener('click', async event => {
   if (button.dataset.action === 'ai') {
     button.disabled = true;
     button.textContent = 'AI मसौदा बना रहा है…';
-    const response = await fetch(`/api/ai/draft/${button.dataset.id}`, { method: 'POST' });
-    const data = await response.json();
-    button.disabled = false;
-    button.textContent = '✳ AI मसौदा';
-    if (!response.ok) { toast(data.error || 'AI मसौदा नहीं बना'); return; }
-    $('#ai-title').value = data.draft.headline;
-    $('#ai-summary').value = data.draft.summary;
-    $('#ai-body').value = data.draft.body;
-    $('#ai-facts').textContent = data.draft.needsVerification.length ? `सत्यापन जरूरी: ${data.draft.needsVerification.join(' · ')}` : 'सभी तथ्य संपादक द्वारा स्रोत से सत्यापित करें। AI draft प्रकाशित नहीं हुआ।';
-    $('#ai-dialog').showModal();
+    try { await openAiDraft(button.dataset.id); }
+    catch (error) { toast(error.message || 'AI draft नहीं बन पाया।'); }
+    finally {
+      button.disabled = false;
+      button.textContent = '✳ AI मसौदा';
+    }
     return;
   }
   let response;
@@ -419,6 +481,56 @@ $('#edit-story-form').addEventListener('submit', async event => {
 });
 $('#edit-story-cancel').onclick = () => $('#edit-story-dialog').close();
 $('#edit-story-cancel-footer').onclick = () => $('#edit-story-dialog').close();
+
+$('#ai-save').addEventListener('click', () => saveAiDraft().catch(() => toast('AI draft सहेजते समय सेवा त्रुटि हुई।')));
+$('#ai-draft-form').addEventListener('submit', event => event.preventDefault());
+$('#ai-close').onclick = () => $('#ai-dialog').close();
+$('#ai-approve').addEventListener('click', async () => {
+  const form = $('#ai-draft-form');
+  if (!form.reportValidity()) return;
+  if (!confirm('स्रोत और AI draft को जाँचकर Admin approval दें? इससे खबर publish नहीं होगी; publish अलग से करना होगा।')) return;
+  const button = $('#ai-approve');
+  button.disabled = true;
+  try {
+    if (!await saveAiDraft({ quiet: true })) return;
+    const response = await fetch(`/api/ai/drafts/${form.dataset.id}/status`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'APPROVED' })
+    });
+    const data = await response.json();
+    if (!response.ok) { toast(data.error || 'AI draft approve नहीं हुआ।'); return; }
+    $('#ai-dialog').close();
+    toast('Admin approval हो गया; खबर अब अलग publish action के लिए तैयार है।');
+    await load();
+  } catch (error) {
+    toast(error.message || 'AI draft approve करते समय सेवा त्रुटि हुई।');
+  } finally {
+    button.disabled = false;
+  }
+});
+$('#ai-reject').addEventListener('click', async () => {
+  const form = $('#ai-draft-form');
+  if (!confirm('इस AI draft को reject करें? मूल खबर publish नहीं होगी।')) return;
+  const button = $('#ai-reject');
+  button.disabled = true;
+  try {
+    const response = await fetch(`/api/ai/drafts/${form.dataset.id}/status`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'REJECTED' })
+    });
+    const data = await response.json();
+    if (!response.ok) { toast(data.error || 'AI draft reject नहीं हुआ।'); return; }
+    $('#ai-dialog').close();
+    toast('AI draft reject किया गया।');
+    await load();
+  } catch (error) {
+    toast(error.message || 'AI draft reject करते समय सेवा त्रुटि हुई।');
+  } finally {
+    button.disabled = false;
+  }
+});
 
 $('#ingest').onclick = async () => {
   const button = $('#ingest');

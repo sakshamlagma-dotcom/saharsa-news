@@ -2,6 +2,8 @@
 
 All API paths are proxied from Pages to `saharsa-news-api`. JSON endpoints require the HttpOnly `sn_session` cookie unless called out as public or automation-token endpoints.
 
+The current production website uses the separate Render/Express API. Both backends implement the AI-draft review flow independently: Render stores newsroom records in `render_*` collections and AI drafts in `render_ai_drafts`; the Worker stores its own records in unprefixed collections, including `ai_drafts`. These stores are not synchronized or merged.
+
 Public Pages routes: `GET /`, `GET /article/:slug` (server-rendered NewsArticle schema), `GET /api/public/articles`, `GET /feed.xml`, `GET /sitemap.xml`, `GET /news-sitemap.xml`, and `GET /robots.txt`. Only `PUBLISHED` articles are exposed.
 
 ## Health and setup
@@ -19,7 +21,7 @@ Public Pages routes: `GET /`, `GET /article/:slug` (server-rendered NewsArticle 
 - `GET /api/articles?page=1&limit=25&status=NEW&category=सहरसा&location=Kahara` — paginated articles and total.
 - `POST /api/articles` — body `{ "title", "body", "category", "location", "sourceUrl?", "sourceName?", "featuredImage?" }`. Sensitive topics enter `NEEDS_VERIFICATION`.
 - `PATCH /api/articles/:id` — update `title`, `body`, `summary`, `seoTitle`, `seoDescription`, `category`, `location`, or `featuredImage`. Use an empty image value to remove it; image URLs must be public HTTP(S) URLs.
-- `POST /api/articles/:id/status` — body `{ "status": "VERIFIED|APPROVED|PUBLISHED|REJECTED" }`. Publishing requires prior approval; sensitive stories are blocked from the basic approval path.
+- `POST /api/articles/:id/status` — body `{ "status": "VERIFIED|APPROVED|PUBLISHED|REJECTED" }`. Publishing requires prior approval; sensitive stories require prior human verification.
 - `DELETE /api/articles/:id` — editor/admin action.
 
 ## Sources and ingestion
@@ -32,8 +34,14 @@ Public Pages routes: `GET /`, `GET /article/:slug` (server-rendered NewsArticle 
 - `GET /api/automation/status` — enabled state and recent jobs.
 - `PATCH /api/automation/control` — admin body `{ "enabled": true|false }` to pause/resume discovery.
 - `GET /api/automation/jobs/:id` — editorial/admin job details.
-- `POST /api/ai/draft/:id` — editor-triggered Gemini original-draft generation. Result is stored as `NEEDS_EDITOR_REVIEW`; this does not verify or publish the article.
+- `GET /api/articles/:id/ai-draft` — reopen the latest saved draft awaiting review.
+- `POST /api/ai/draft/:id` — editor-triggered Gemini draft generation from an existing article. The response is saved as `NEEDS_EDITOR_REVIEW`; it does not update, approve, or publish the article.
+- `PATCH /api/ai/drafts/:id` — editor/admin edits to headline, summary, full body, category, event location, SEO title/description, and verification notes.
+- `POST /api/ai/drafts/:id/status` — Admin/SUPER_ADMIN only; body `{ "status": "APPROVED|REJECTED" }`. Approval applies the reviewed content and moves the article to `APPROVED`; use the separate article status route to publish. Sensitive stories must first be verified.
+- Gemini errors return safe codes; HTTP 429 forwards a numeric `Retry-After` value when provided, timeouts return 504, and network/invalid-response failures do not save drafts. Requests are not automatically retried, avoiding repeat quota use; editors can retry from the dashboard.
 - `POST /api/media/sign` — editor-only short-lived Cloudinary upload signature. Client uploads the selected image directly to Cloudinary; API secret stays server-side. Cloudinary is optional; editors can also enter a public image URL manually.
+
+`GEMINI_API_KEY` is a server-side secret in Render or `wrangler secret` for the Worker; never expose it to browser code or commit it to the repository.
 
 ## Audit
 

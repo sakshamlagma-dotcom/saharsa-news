@@ -64,4 +64,17 @@ await new Promise(resolve => setImmediate(resolve));
 assert.equal(fetchCount, 2, 'retry fetches the public API again');
 assert.match(stories.innerHTML, /अभी कोई प्रकाशित खबर उपलब्ध नहीं है।/, 'an empty successful API response is not shown as a loading error');
 
-console.log('Frontend tests passed: public-news load errors expose a working retry and empty data remains an empty state.');
+const adminHtml = await readFile(new URL('../public/admin.html', import.meta.url), 'utf8');
+const adminScript = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+for (const field of ['ai-title', 'ai-summary', 'ai-body', 'ai-category', 'ai-location', 'ai-seo-title', 'ai-seo-description', 'ai-verification']) {
+  assert.match(adminHtml, new RegExp(`id="${field}"`), `AI review dialog exposes ${field}`);
+}
+assert.match(adminHtml, /id="ai-save"/, 'editors can save a draft');
+assert.match(adminHtml, /id="ai-approve"/, 'admins can approve a draft');
+assert.match(adminHtml, /id="ai-reject"/, 'admins can reject a draft');
+assert.match(adminScript, /\/api\/articles\/\$\{articleId\}\/ai-draft/, 'the dashboard reopens persisted drafts');
+assert.match(adminScript, /method: 'PATCH'[\s\S]*JSON\.stringify\(\{ draft: aiDraftValues\(\) \}\)/, 'edited fields are persisted before review');
+assert.match(adminScript, /status: 'APPROVED'/, 'the admin approval action is explicit');
+assert.match(adminScript, /status: 'REJECTED'/, 'the admin rejection action is explicit');
+
+console.log('Frontend tests passed: public-news retry and AI draft edit/review controls are wired.');
