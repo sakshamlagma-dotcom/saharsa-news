@@ -150,6 +150,44 @@ app.post('/api/articles/:id/status',auth,roles('SUPER_ADMIN','ADMIN','EDITOR'),a
   await audit(db,c.get('user'),`article_${next.toLowerCase()}`,'article',old._id);
   return json(c,articleOut(updated));
 });
+export async function executeBulkArticleAction({db,user,action,ids}){
+  if(!['SUPER_ADMIN','ADMIN','EDITOR'].includes(user?.role))return {status:403,body:{error:'इस कार्रवाई की अनुमति नहीं है।'}};
+  if(!['PUBLISHED','DELETE'].includes(action)||!Array.isArray(ids)||ids.length<1||ids.length>100||ids.some(id=>typeof id!=='string'||!id.trim()||id.trim().length>128)){
+    return {status:400,body:{error:'वैध bulk action और 1 से 100 खबरों की सूची आवश्यक है।'}};
+  }
+  const results=[];
+  for(const id of [...new Set(ids.map(value=>value.trim()))]){
+    const row=await db.collection('articles').findOne({_id:id});
+    if(!row){results.push({id,status:'FAILED',error:'खबर नहीं मिली।'});continue}
+    if(action==='DELETE'){
+      const deleted=await db.collection('articles').deleteOne({_id:id});
+      if(!deleted.deletedCount){results.push({id,status:'FAILED',error:'खबर हटाने से पहले बदल गई।'});continue}
+      await audit(db,user,'article_deleted','article',id,{bulk:true});
+      results.push({id,status:'DELETED'});continue;
+    }
+    if(row.status!=='APPROVED'||!row.verified){results.push({id,status:'FAILED',error:'केवल सत्यापित और स्वीकृत खबर प्रकाशित की जा सकती है।'});continue}
+    const activeDraft=await db.collection('ai_drafts').findOne({articleId:row._id,status:{$in:['NEEDS_EDITOR_REVIEW','APPROVING']}});
+    if(activeDraft){results.push({id,status:'FAILED',error:'AI draft का Admin review पूरा नहीं हुआ है।'});continue}
+    if(row.aiDraftId&&!(await db.collection('ai_drafts').findOne({_id:row.aiDraftId,status:'APPROVED'}))){
+      results.push({id,status:'FAILED',error:'AI draft को Admin द्वारा approve करना जरूरी है।'});continue;
+    }
+    const publishedAt=now();
+    const updated=await db.collection('articles').updateOne(
+      {_id:id,status:'APPROVED',verified:true},
+      {$set:{status:'PUBLISHED',publishedAt,updatedAt:publishedAt}}
+    );
+    if(!updated.matchedCount){results.push({id,status:'FAILED',error:'खबर की स्थिति बदल गई; रिफ्रेश करके फिर प्रयास करें।'});continue}
+    await audit(db,user,'article_published','article',id,{bulk:true});
+    results.push({id,status:'PUBLISHED'});
+  }
+  const successCount=results.filter(result=>result.status!=='FAILED').length;
+  return {status:200,body:{action,results,successCount,failedCount:results.length-successCount}};
+}
+app.post('/api/articles/bulk',auth,roles('SUPER_ADMIN','ADMIN','EDITOR'),async c=>{
+  const {action,ids}=await c.req.json();
+  const result=await executeBulkArticleAction({db:dbOf(c),user:c.get('user'),action,ids});
+  return json(c,result.body,result.status);
+});
 app.delete('/api/articles/:id',auth,roles('SUPER_ADMIN','ADMIN','EDITOR'),async c=>{const db=dbOf(c),id=c.req.param('id'),result=await db.collection('articles').deleteOne({_id:id});if(!result.deletedCount)return c.body(null,404);await audit(db,c.get('user'),'article_deleted','article',id);return c.body(null,204)});
 
 app.get('/api/public/articles',async c=>{const db=dbOf(c),limit=Math.min(50,Math.max(1,Number(c.req.query('limit'))||20)),rows=await db.collection('articles').find({status:'PUBLISHED'}).sort({publishedAt:-1}).limit(limit).toArray();return json(c,rows.map(articleOut))});

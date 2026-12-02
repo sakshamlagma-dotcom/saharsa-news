@@ -442,7 +442,7 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, ge
     const setting = await settings.findOne({ _id: 'rss_discovery' });
     res.json({
       total, today: todayCount, pending, pendingReview: pending, drafts, approved, published, rejected,
-      inbox: { all: total, review: pending, draft: drafts, approved: approved + published, rejected },
+      inbox: { all: total, review: pending, draft: drafts, approved, published, rejected },
       sources: enabledSources, failedJobs, automation: setting?.enabled === false ? 'paused' : (env.AUTOMATION_TOKEN ? 'hourly' : 'setup_required'),
       lastDiscoveryAt: lastJob[0]?.finished_at || lastJob[0]?.started_at || null
     });
@@ -629,6 +629,63 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, ge
     await articles.updateOne({ id: row.id }, { $set: changes });
     await addAudit(req, `article_${action.toLowerCase()}`, 'article', row.id);
     res.json(articleRow(await articles.findOne({ id: row.id })));
+  });
+  app.post('/api/articles/bulk', requireRole('SUPER_ADMIN', 'ADMIN', 'EDITOR'), async (req, res) => {
+    const action = String(req.body?.action || '');
+    const requestedIds = req.body?.ids;
+    if (!['PUBLISHED', 'DELETE'].includes(action) || !Array.isArray(requestedIds) || requestedIds.length < 1 || requestedIds.length > 100 ||
+      requestedIds.some(id => typeof id !== 'string' || !id.trim() || id.trim().length > 128)) {
+      return res.status(400).json({ error: 'वैध bulk action और 1 से 100 खबरों की सूची आवश्यक है।' });
+    }
+    const ids = [...new Set(requestedIds.map(id => id.trim()))];
+    const results = [];
+    for (const id of ids) {
+      const row = await articles.findOne({ id });
+      if (!row) {
+        results.push({ id, status: 'FAILED', error: 'खबर नहीं मिली।' });
+        continue;
+      }
+      if (action === 'DELETE') {
+        const deleted = await articles.deleteOne({ id });
+        if (!deleted.deletedCount) {
+          results.push({ id, status: 'FAILED', error: 'खबर हटाने से पहले बदल गई।' });
+          continue;
+        }
+        await addAudit(req, 'article_deleted', 'article', id, { bulk: true });
+        results.push({ id, status: 'DELETED' });
+        continue;
+      }
+      if (row.status !== 'APPROVED' || !row.verified) {
+        results.push({ id, status: 'FAILED', error: 'केवल सत्यापित और स्वीकृत खबर प्रकाशित की जा सकती है।' });
+        continue;
+      }
+      const activeDraft = await aiDrafts.findOne({ article_id: id, status: { $in: ['NEEDS_EDITOR_REVIEW', 'APPROVING'] } });
+      if (activeDraft) {
+        results.push({ id, status: 'FAILED', error: 'AI draft का Admin review पूरा नहीं हुआ है।' });
+        continue;
+      }
+      if (row.ai_draft_id && !(await aiDrafts.findOne({ id: row.ai_draft_id, status: 'APPROVED' }))) {
+        results.push({ id, status: 'FAILED', error: 'AI draft को Admin द्वारा approve करना जरूरी है।' });
+        continue;
+      }
+      if (sensitive.test(`${row.title} ${row.body}`) && !row.verified) {
+        results.push({ id, status: 'FAILED', error: 'संवेदनशील खबर के लिए मानव सत्यापन जरूरी है।' });
+        continue;
+      }
+      const publishedAt = now();
+      const updated = await articles.updateOne(
+        { id, status: 'APPROVED', verified: 1 },
+        { $set: { status: 'PUBLISHED', published_at: publishedAt, updated_at: publishedAt } }
+      );
+      if (!updated.matchedCount) {
+        results.push({ id, status: 'FAILED', error: 'खबर की स्थिति बदल गई; रिफ्रेश करके फिर प्रयास करें।' });
+        continue;
+      }
+      await addAudit(req, 'article_published', 'article', id, { bulk: true });
+      results.push({ id, status: 'PUBLISHED' });
+    }
+    const successCount = results.filter(result => result.status !== 'FAILED').length;
+    res.json({ action, results, successCount, failedCount: results.length - successCount });
   });
   app.delete('/api/articles/:id', requireRole('SUPER_ADMIN', 'ADMIN', 'EDITOR'), async (req, res) => {
     const row = await articles.findOne({ id: req.params.id }, { projection: { id: 1 } });

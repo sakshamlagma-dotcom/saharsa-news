@@ -22,6 +22,7 @@ Public Pages routes: `GET /`, `GET /article/:slug` (server-rendered NewsArticle 
 - `POST /api/articles` — body `{ "title", "body", "category", "location", "sourceUrl?", "sourceName?", "featuredImage?" }`. Sensitive topics enter `NEEDS_VERIFICATION`.
 - `PATCH /api/articles/:id` — update `title`, `body`, `summary`, `seoTitle`, `seoDescription`, `category`, `location`, or `featuredImage`. Use an empty image value to remove it; image URLs must be public HTTP(S) URLs.
 - `POST /api/articles/:id/status` — body `{ "status": "VERIFIED|APPROVED|PUBLISHED|REJECTED" }`. Publishing requires prior approval; sensitive stories require prior human verification.
+- `POST /api/articles/bulk` — body `{ "action": "PUBLISHED|DELETE", "ids": ["..."] }` for 1–100 article IDs. Returns per-article results; publishing requires an approved, verified article and an Admin-approved AI draft when applicable. Bulk deletion is permanent and requires an authenticated newsroom role.
 - `DELETE /api/articles/:id` — editor/admin action.
 
 ## Sources and ingestion
