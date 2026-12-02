@@ -8,6 +8,7 @@ let appConfig = null;
 let inboxCounts = { all: 0, review: 0, draft: 0, approved: 0 };
 let readyToPublishCount = 0;
 const selectedStoryIds = new Set();
+const selectedStoryRecords = new Map();
 let storyPage = 1;
 let storyTotal = 0;
 const storyPageSize = 100;
@@ -174,17 +175,31 @@ function renderStories() {
 }
 
 function renderSelectionControls(shown) {
-  const selected = stories.filter(story => selectedStoryIds.has(story.id));
+  const selected = getSelectedStories();
+  const eligibleCount = selected.filter(isPublishEligible).length;
+  const ineligibleCount = selected.length - eligibleCount;
   const selectAll = $('#select-all-stories');
   selectAll.checked = shown.length > 0 && shown.every(story => selectedStoryIds.has(story.id));
   selectAll.indeterminate = shown.some(story => selectedStoryIds.has(story.id)) && !selectAll.checked;
-  $('#selection-count').textContent = `${selected.length} चुनी गईं`;
+  $('#selection-count').textContent = `${selected.length} चुनीं · ${eligibleCount} पात्र · ${ineligibleCount} अपात्र`;
+  $('#deselect-all').disabled = !selected.length;
   $('#bulk-selected-count').textContent = selected.length;
+  $('#bulk-eligible-count').textContent = `${eligibleCount} पात्र`;
   $('#bulk-action-bar').hidden = !selected.length;
-  $('#bulk-publish').disabled = !selected.length || selected.some(story => story.status !== 'approved');
-  $('#bulk-publish').title = selected.some(story => story.status !== 'approved')
-    ? 'Bulk publish के लिए सभी चुनी खबरें स्वीकृत हों'
-    : 'चुनी हुई स्वीकृत खबरें प्रकाशित करें';
+  $('#bulk-publish').disabled = !eligibleCount;
+  $('#bulk-publish').title = eligibleCount
+    ? `${eligibleCount} सत्यापित और स्वीकृत खबरें प्रकाशित करें`
+    : 'प्रकाशित करने के लिए कोई सत्यापित और स्वीकृत खबर नहीं चुनी गई';
+}
+
+function isPublishEligible(story) {
+  return story?.status === 'approved' && story.verified === true;
+}
+
+function getSelectedStories() {
+  return [...selectedStoryIds].map(id =>
+    selectedStoryRecords.get(id) || stories.find(story => story.id === id)
+  ).filter(Boolean);
 }
 
 function renderSecurityState(user) {
@@ -203,12 +218,27 @@ function renderSecurityState(user) {
   lockButton.innerHTML = `${icon('lock-keyhole')} डैशबोर्ड लॉक करें`;
 }
 
-function showActionConfirmation({ title, message, confirmLabel, danger = false, iconName = 'shield-check' }) {
+function showActionConfirmation({ title, message, confirmLabel, danger = false, iconName = 'shield-check', metrics = null }) {
   const dialog = $('#action-confirm-dialog');
   const button = $('#confirm-action');
   $('#confirm-icon').innerHTML = icon(iconName, 22);
   $('#confirm-title').textContent = title;
   $('#confirm-copy').textContent = message;
+  const metricsElement = $('#confirm-metrics');
+  metricsElement.hidden = !metrics;
+  metricsElement.replaceChildren();
+  if (metrics) {
+    for (const [label, value, style] of metrics) {
+      const item = document.createElement('div');
+      item.className = `confirm-metric ${style || ''}`;
+      const amount = document.createElement('strong');
+      amount.textContent = value;
+      const caption = document.createElement('span');
+      caption.textContent = label;
+      item.append(amount, caption);
+      metricsElement.append(item);
+    }
+  }
   button.textContent = confirmLabel;
   button.classList.toggle('danger', danger);
   dialog.returnValue = '';
@@ -220,46 +250,191 @@ function showActionConfirmation({ title, message, confirmLabel, danger = false, 
 }
 
 async function runBulkAction(action) {
-  const ids = stories.filter(story => selectedStoryIds.has(story.id)).map(story => story.id);
+  const selected = getSelectedStories();
+  const ids = selected.map(story => story.id);
   if (!ids.length) return;
-  if (action === 'PUBLISHED' && ids.some(id => stories.find(story => story.id === id)?.status !== 'approved')) {
-    toast('सिर्फ स्वीकृत खबरें प्रकाशित की जा सकती हैं।');
+  const deleting = action === 'DELETE';
+  const eligibleCount = selected.filter(isPublishEligible).length;
+  const ineligibleCount = selected.length - eligibleCount;
+  if (!deleting && !eligibleCount) {
+    toast('प्रकाशित करने के लिए कोई सत्यापित और स्वीकृत खबर नहीं चुनी गई।');
     return;
   }
-  const deleting = action === 'DELETE';
   const confirmed = await showActionConfirmation({
-    title: deleting ? 'चुनी खबरें हटाएं?' : 'चुनी खबरें प्रकाशित करें?',
+    title: deleting ? 'चुनी खबरें हटाएं?' : 'Publish all selected news?',
     message: deleting
       ? `${ids.length} खबरें स्थायी रूप से हटेंगी। यह कार्रवाई वापस नहीं की जा सकती।`
-      : `${ids.length} स्वीकृत खबरें वेबसाइट पर प्रकाशित होंगी। स्रोत और सत्यापन की पुष्टि करें।`,
-    confirmLabel: deleting ? 'हटाएं' : 'प्रकाशित करें',
+      : 'Are you sure you want to publish all selected news?',
+    confirmLabel: deleting ? 'हटाएं' : 'Confirm Publish',
     danger: deleting,
-    iconName: deleting ? 'trash-2' : 'send'
+    iconName: deleting ? 'trash-2' : 'globe',
+    metrics: deleting ? null : [
+      ['Total selected', selected.length, 'total'],
+      ['Eligible to publish', eligibleCount, 'eligible'],
+      ['Not eligible', ineligibleCount, 'ineligible']
+    ]
   });
   if (!confirmed) return;
 
   const button = deleting ? $('#bulk-delete') : $('#bulk-publish');
   button.disabled = true;
   button.classList.add('is-loading');
+  const selectionControls = [
+    $('#select-all-eligible'),
+    $('#select-all-stories'),
+    $('#deselect-all'),
+    $('#bulk-clear'),
+    ...document.querySelectorAll('#story-list input[type="checkbox"]')
+  ];
+  for (const control of selectionControls) control.disabled = true;
+  $('#bulk-delete').disabled = true;
+  $('#bulk-publish').disabled = true;
+  const previousSelection = new Map(selected.map(story => [story.id, story]));
+  const results = [];
+  const progress = $('#bulk-progress');
+  progress.hidden = false;
+  $('#bulk-progress-label').textContent = deleting ? 'खबरें हटाई जा रही हैं…' : 'खबरें प्रकाशित हो रही हैं…';
+  $('#bulk-progress-count').textContent = `0 / ${ids.length}`;
+  $('#bulk-progress-fill').style.width = '0%';
+  $('#bulk-progress-fill').setAttribute('aria-valuemax', String(ids.length));
   try {
-    const response = await fetch('/api/articles/bulk', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action, ids })
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || 'Bulk कार्रवाई पूरी नहीं हुई।');
+    for (let offset = 0; offset < ids.length; offset += 100) {
+      const batch = ids.slice(offset, offset + 100);
+      try {
+        const response = await fetch('/api/articles/bulk', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action, ids: batch })
+        });
+        let result;
+        try { result = await response.json(); } catch { result = null; }
+        if (!response.ok) {
+          results.push(...batch.map(id => ({ id, status: 'FAILED', error: result?.error || 'अनुरोध पूरा नहीं हुआ।' })));
+        } else if (!Array.isArray(result?.results)) {
+          results.push(...batch.map(id => ({ id, status: 'FAILED', error: 'सर्वर से अमान्य परिणाम मिला; खबर की स्थिति फिर जाँचें।' })));
+        } else {
+          const batchResults = new Map(result.results
+            .filter(item => item && typeof item.id === 'string' && batch.includes(item.id))
+            .map(item => [item.id, item]));
+          const successStatus = deleting ? 'DELETED' : 'PUBLISHED';
+          for (const id of batch) {
+            const item = batchResults.get(id);
+            results.push(item && (item.status === 'FAILED' || item.status === successStatus)
+              ? item
+              : { id, status: 'FAILED', error: 'सर्वर से अधूरा या अमान्य परिणाम मिला; खबर की स्थिति फिर जाँचें।' });
+          }
+        }
+      } catch {
+        results.push(...batch.map(id => ({ id, status: 'FAILED', error: 'नेटवर्क त्रुटि; खबर की स्थिति फिर जाँचें।' })));
+      }
+      const completed = Math.min(offset + batch.length, ids.length);
+      $('#bulk-progress-count').textContent = `${completed} / ${ids.length}`;
+      $('#bulk-progress-fill').style.width = `${Math.round(completed / ids.length * 100)}%`;
+      $('#bulk-progress-fill').setAttribute('aria-valuenow', String(completed));
+    }
     selectedStoryIds.clear();
-    for (const result of result.results) if (result.status === 'FAILED') selectedStoryIds.add(result.id);
-    const completed = result.successCount || 0;
-    const failed = result.failedCount || 0;
-    toast(failed ? `${completed} पूरी · ${failed} नहीं हो सकीं।` : deleting ? `${completed} खबरें हटाई गईं।` : `${completed} खबरें प्रकाशित हुईं।`);
-    await load();
+    selectedStoryRecords.clear();
+    for (const result of results) {
+      if (result.status === 'FAILED') {
+        selectedStoryIds.add(result.id);
+        selectedStoryRecords.set(result.id, previousSelection.get(result.id));
+      }
+    }
+    const successCount = results.filter(result => result.status !== 'FAILED').length;
+    const failedCount = results.length - successCount;
+    toast(failedCount ? `${successCount} पूरी · ${failedCount} विफल।` : deleting ? `${successCount} खबरें हटाई गईं।` : `${successCount} खबरें प्रकाशित हुईं।`);
+    try { await load(); }
+    catch { toast('कार्रवाई पूरी हुई, लेकिन सूची रिफ्रेश नहीं हो सकी।'); }
+    showBulkActionResults(results, previousSelection, successCount, failedCount);
   } catch (error) {
     toast(error.message || 'Bulk कार्रवाई में त्रुटि हुई।');
   } finally {
+    progress.hidden = true;
     button.classList.remove('is-loading');
+    for (const control of selectionControls) control.disabled = false;
+    $('#bulk-delete').disabled = false;
+    renderStories();
+  }
+}
+
+function showBulkActionResults(results, selected, successCount, failedCount) {
+  const dialog = $('#bulk-results-dialog');
+  const resultIcon = $('#bulk-results-icon');
+  resultIcon.innerHTML = icon(failedCount ? 'x-circle' : 'check-circle', 22);
+  resultIcon.classList.toggle('has-failures', failedCount > 0);
+  resultIcon.classList.toggle('success', failedCount === 0);
+  $('#bulk-results-summary').textContent = `${successCount} सफल · ${failedCount} विफल`;
+  const failures = results.filter(result => result.status === 'FAILED');
+  $('#bulk-results-list').innerHTML = failures.length
+    ? failures.map(result => `<li class="failure"><strong>${escapeHtml(selected.get(result.id)?.title || result.id)}</strong><span>${escapeHtml(result.error || 'कार्रवाई पूरी नहीं हुई।')}</span></li>`).join('')
+    : '<li class="success">सभी चुनी गई खबरों पर कार्रवाई पूरी हुई।</li>';
+  dialog.showModal();
+}
+
+async function selectAllEligibleStories() {
+  const button = $('#select-all-eligible');
+  const progress = $('#selection-scan');
+  const fill = $('#selection-scan-progress');
+  button.disabled = true;
+  button.classList.add('is-loading');
+  $('#select-all-stories').disabled = true;
+  $('#deselect-all').disabled = true;
+  $('#bulk-clear').disabled = true;
+  $('#bulk-publish').disabled = true;
+  $('#bulk-delete').disabled = true;
+  document.querySelectorAll('#story-list input[type="checkbox"]').forEach(checkbox => { checkbox.disabled = true; });
+  progress.hidden = false;
+  fill.setAttribute('role', 'progressbar');
+  fill.setAttribute('aria-valuemin', '0');
+  fill.setAttribute('aria-valuemax', '100');
+  fill.setAttribute('aria-valuenow', '0');
+  fill.style.width = '0%';
+  $('#selection-scan-label').textContent = 'सभी पेजों में पात्र खबरें खोज रहे हैं…';
+  const eligible = new Map();
+  try {
+    const pageSize = 100;
+    let total = 0;
+    let scanned = 0;
+    for (let page = 1; page === 1 || scanned < total; page++) {
+      const response = await fetch(`/api/articles?page=${page}&limit=${pageSize}&status=APPROVED`);
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'खबरों की सूची लोड नहीं हो सकी।');
+      total = Number(result.total) || 0;
+      for (const article of result.items) {
+        scanned++;
+        if (article.status === 'APPROVED' && article.verified === true) {
+          eligible.set(article.id, {
+            id: article.id, title: article.title, verified: true, status: toUiStatus(article.status)
+          });
+        }
+      }
+      const progressPercent = total ? Math.min(100, Math.round(scanned / total * 100)) : 100;
+      fill.style.width = `${progressPercent}%`;
+      fill.setAttribute('aria-valuenow', String(progressPercent));
+      $('#selection-scan-label').textContent = `${scanned} / ${total} खबरें जाँचीं`;
+      if (!result.items.length) break;
+    }
+    selectedStoryIds.clear();
+    selectedStoryRecords.clear();
+    for (const [id, article] of eligible) {
+      selectedStoryIds.add(id);
+      selectedStoryRecords.set(id, article);
+    }
+    for (const story of stories) {
+      if (eligible.has(story.id)) selectedStoryRecords.set(story.id, story);
+    }
+    renderStories();
+    toast(`${eligible.size} सत्यापित और स्वीकृत खबरें चुनी गईं।`);
+  } catch (error) {
+    toast(error.message || 'पात्र खबरें चुनते समय त्रुटि हुई।');
+  } finally {
+    progress.hidden = true;
     button.disabled = false;
+    button.classList.remove('is-loading');
+    $('#select-all-stories').disabled = false;
+    $('#bulk-clear').disabled = false;
+    $('#bulk-delete').disabled = false;
+    renderStories();
   }
 }
 
@@ -400,8 +575,7 @@ async function load() {
     const [articleResult, config, dashboard] = await Promise.all([articlesResponse.json(), configResponse.json(), dashboardResponse.json()]);
     appConfig = config;
     stories = articleResult.items.map(article => ({ ...article, status: toUiStatus(article.status) }));
-    const loadedStoryIds = new Set(stories.map(story => story.id));
-    for (const id of selectedStoryIds) if (!loadedStoryIds.has(id)) selectedStoryIds.delete(id);
+    for (const story of stories) if (selectedStoryIds.has(story.id)) selectedStoryRecords.set(story.id, story);
     storyPage = articleResult.page || 1;
     storyTotal = Number(articleResult.total) || 0;
     inboxCounts = dashboard.inbox || { all: articleResult.total, review: dashboard.pending, draft: dashboard.drafts, approved: dashboard.approved, published: dashboard.published };
@@ -601,8 +775,14 @@ $('#story-list').addEventListener('click', async event => {
 $('#story-list').addEventListener('change', event => {
   const checkbox = event.target.closest('[data-select-story]');
   if (!checkbox) return;
-  if (checkbox.checked) selectedStoryIds.add(checkbox.dataset.selectStory);
-  else selectedStoryIds.delete(checkbox.dataset.selectStory);
+  const story = stories.find(item => item.id === checkbox.dataset.selectStory);
+  if (checkbox.checked) {
+    selectedStoryIds.add(checkbox.dataset.selectStory);
+    if (story) selectedStoryRecords.set(story.id, story);
+  } else {
+    selectedStoryIds.delete(checkbox.dataset.selectStory);
+    selectedStoryRecords.delete(checkbox.dataset.selectStory);
+  }
   renderStories();
 });
 
@@ -613,17 +793,26 @@ $('#select-all-stories').addEventListener('change', event => {
     return story.status === storyFilter;
   });
   for (const story of visible) {
-    if (event.currentTarget.checked) selectedStoryIds.add(story.id);
-    else selectedStoryIds.delete(story.id);
+    if (event.currentTarget.checked) {
+      selectedStoryIds.add(story.id);
+      selectedStoryRecords.set(story.id, story);
+    } else {
+      selectedStoryIds.delete(story.id);
+      selectedStoryRecords.delete(story.id);
+    }
   }
   renderStories();
 });
+$('#select-all-eligible').addEventListener('click', selectAllEligibleStories);
 $('#bulk-publish').addEventListener('click', () => runBulkAction('PUBLISHED'));
 $('#bulk-delete').addEventListener('click', () => runBulkAction('DELETE'));
-$('#bulk-clear').addEventListener('click', () => {
+const clearStorySelection = () => {
   selectedStoryIds.clear();
+  selectedStoryRecords.clear();
   renderStories();
-});
+};
+$('#bulk-clear').addEventListener('click', clearStorySelection);
+$('#deselect-all').addEventListener('click', clearStorySelection);
 
 $('#dashboard-lock').addEventListener('click', async event => {
   const button = event.currentTarget;
@@ -637,7 +826,7 @@ $('#dashboard-lock').addEventListener('click', async event => {
     }
     currentUser = null;
     isSuperAdmin = false;
-    selectedStoryIds.clear();
+    clearStorySelection();
     renderSecurityState(null);
     $('#auth-title').textContent = 'संपादक लॉगिन';
     $('#auth-copy').textContent = 'डैशबोर्ड अनलॉक करने के लिए साइन इन करें।';

@@ -187,6 +187,10 @@ test('Gemini errors expose safe timeout, quota, network, invalid-response, and m
     assert.equal(publish.body.failedCount, 2);
     assert.equal(db.collections.articles.rows.find(row => row._id === 'worker-approved').status, 'PUBLISHED');
     assert.equal(db.collections.articles.rows.find(row => row._id === 'worker-pending').status, 'NEEDS_VERIFICATION');
+    const duplicatePublish = await executeBulkArticleAction({
+      db, user: { id: 'editor-1', role: 'EDITOR' }, action: 'PUBLISHED', ids: ['worker-approved']
+    });
+    assert.equal(duplicatePublish.body.results[0].status, 'FAILED', 'bulk publication cannot publish the same story twice');
     const deletion = await executeBulkArticleAction({
       db, user: { id: 'admin-1', role: 'ADMIN' }, action: 'DELETE', ids: ['worker-delete']
     });

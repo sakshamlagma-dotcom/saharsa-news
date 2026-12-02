@@ -201,6 +201,11 @@ try {
   assert.equal(bulkPublishResult.failedCount, 1, 'duplicate ids are deduplicated and unverified stories are rejected');
   assert.equal((await db.collection('render_articles').findOne({ id: bulkCandidate.id })).status, 'PUBLISHED');
   assert.equal((await db.collection('render_articles').findOne({ id: sensitiveArticle.id })).status, 'NEEDS_VERIFICATION', 'bulk publish cannot bypass sensitive human verification');
+  const duplicateBulkPublish = await request('/api/articles/bulk', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'PUBLISHED', ids: [bulkCandidate.id] })
+  });
+  assert.equal((await duplicateBulkPublish.json()).results[0].status, 'FAILED', 'already-published stories cannot be published twice');
   assert.equal((await request('/api/articles/bulk', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'PUBLISHED', ids: [] }) })).status, 400, 'empty bulk actions are rejected');
   const feed = await fetch(base + '/feed.xml');
   assert.equal(feed.status, 200);
