@@ -133,6 +133,7 @@ try {
   assert.equal((await request('/api/sources')).status, 401, 'RSS management requires an authenticated SUPER_ADMIN');
   assert.equal((await request('/api/media/sign', { method: 'POST' })).status, 401, 'Cloudinary upload signing requires an authenticated newsroom user');
   assert.equal((await request('/api/ai/draft/not-yet-logged-in', { method: 'POST' })).status, 401, 'Gemini generation requires an authenticated newsroom user');
+  assert.equal((await request('/api/articles/bulk', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'DELETE', ids: ['article-1'] }) })).status, 401, 'bulk article actions require an authenticated newsroom user');
   assert.equal(geminiCalls.length, 0, 'unauthenticated requests never call Gemini');
 
   const first = await request('/api/auth/me');
@@ -183,6 +184,24 @@ try {
   assert.equal(publicArticles[0].isBreaking, true);
   assert.equal(publicArticles[0].isFeatured, true);
   assert.equal(publicArticles[0].isTrending, true);
+  const bulkCandidateResponse = await request('/api/articles', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'सहरसा के विद्यालय में सामुदायिक कार्यक्रम', body: 'विद्यालय में आयोजित कार्यक्रम का सत्यापित विवरण स्रोत से प्राप्त किया गया है।', category: 'शिक्षा', location: 'Saharsa Sadar' })
+  });
+  const bulkCandidate = await bulkCandidateResponse.json();
+  await request(`/api/articles/${bulkCandidate.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'VERIFIED' }) });
+  await request(`/api/articles/${bulkCandidate.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'APPROVED' }) });
+  const bulkPublish = await request('/api/articles/bulk', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'PUBLISHED', ids: [bulkCandidate.id, sensitiveArticle.id, bulkCandidate.id] })
+  });
+  const bulkPublishResult = await bulkPublish.json();
+  assert.equal(bulkPublish.status, 200);
+  assert.equal(bulkPublishResult.successCount, 1, 'bulk publishing publishes only approved and verified articles');
+  assert.equal(bulkPublishResult.failedCount, 1, 'duplicate ids are deduplicated and unverified stories are rejected');
+  assert.equal((await db.collection('render_articles').findOne({ id: bulkCandidate.id })).status, 'PUBLISHED');
+  assert.equal((await db.collection('render_articles').findOne({ id: sensitiveArticle.id })).status, 'NEEDS_VERIFICATION', 'bulk publish cannot bypass sensitive human verification');
+  assert.equal((await request('/api/articles/bulk', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'PUBLISHED', ids: [] }) })).status, 400, 'empty bulk actions are rejected');
   const feed = await fetch(base + '/feed.xml');
   assert.equal(feed.status, 200);
   assert.match(await feed.text(), /<rss/);
@@ -199,7 +218,7 @@ try {
   assert.match(articleHtml, /class="image-fallback" hidden/);
 
   const list = await request('/api/articles');
-  assert.equal((await list.json()).total, 2);
+  assert.equal((await list.json()).total, 3);
   const edit = await request(`/api/articles/${article.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ summary: 'संपादित सारांश', featuredImage: 'https://images.example.test/edited.jpg', imageCaption: 'नई तस्वीर', imageAlt: 'कार्यक्रम का दृश्य', isFeatured: false, isBreaking: false, isTrending: false }) });
   const editedArticle = await edit.json();
   assert.equal(editedArticle.summary, 'संपादित सारांश');
@@ -364,6 +383,12 @@ try {
   const networkBody = await networkResponse.text();
   assert.match(networkBody, /NETWORK_ERROR/);
   assert.equal(networkBody.includes('upstream network detail'), false);
+  const bulkDelete = await request('/api/articles/bulk', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'DELETE', ids: [providerErrorStoryId] })
+  });
+  assert.equal((await bulkDelete.json()).results[0].status, 'DELETED');
+  assert.equal(await db.collection('render_articles').findOne({ id: providerErrorStoryId }), null, 'bulk delete removes the record from the database');
 
   const automationStatus = await request('/api/automation/status');
   assert.equal(automationStatus.status, 200);

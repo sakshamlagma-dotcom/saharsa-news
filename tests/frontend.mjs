@@ -76,5 +76,13 @@ assert.match(adminScript, /\/api\/articles\/\$\{articleId\}\/ai-draft/, 'the das
 assert.match(adminScript, /method: 'PATCH'[\s\S]*JSON\.stringify\(\{ draft: aiDraftValues\(\) \}\)/, 'edited fields are persisted before review');
 assert.match(adminScript, /status: 'APPROVED'/, 'the admin approval action is explicit');
 assert.match(adminScript, /status: 'REJECTED'/, 'the admin rejection action is explicit');
+assert.match(adminHtml, /id="select-all-stories"/, 'the newsroom inbox provides a select-all control');
+assert.match(adminHtml, /id="bulk-action-bar"/, 'selected stories expose a bulk action bar');
+assert.match(adminHtml, /data-filter="published"/, 'published stories have a dedicated status filter');
+assert.match(adminScript, /fetch\('\/api\/articles\/bulk'/, 'bulk actions persist through the authenticated API');
+assert.match(adminScript, /showActionConfirmation/, 'publishing and deletion use an explicit confirmation dialog');
+assert.match(adminScript, /\/api\/auth\/logout/, 'the security lock revokes the active session');
+assert.match(adminScript, /function icon\(name/, 'dashboard actions use inline Lucide-style SVG icons');
+assert.match(adminHtml, /id="security-panel"/, 'the dashboard includes an explicit session-security card');
 
-console.log('Frontend tests passed: public-news retry and AI draft edit/review controls are wired.');
+console.log('Frontend tests passed: public-news retry, AI review, publishing selection, and security controls are wired.');

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createWorkerAiDraft, editWorkerAiDraft, transitionWorkerAiDraft } from '../src/ai-drafts.js';
 import { GeminiApiError, generateGeminiDraft } from '../src/gemini.js';
+import { executeBulkArticleAction } from '../src/index.js';
 
 const categories = ['सहरसा', 'राजनीति', 'अपराध', 'शिक्षा', 'रोजगार', 'स्वास्थ्य', 'खेल', 'व्यापार', 'गांव की खबरें', 'सरकारी योजनाएं', 'बिहार', 'देश', 'मौसम', 'अन्य'];
 const generated = {
@@ -36,6 +37,12 @@ class Collection {
     if (!row) return { matchedCount: 0 };
     Object.assign(row, structuredClone(update.$set || {}));
     return { matchedCount: 1 };
+  }
+  async deleteOne(query) {
+    const index = this.rows.findIndex(row => Object.entries(query).every(([key, value]) => row[key] === value));
+    if (index < 0) return { deletedCount: 0 };
+    this.rows.splice(index, 1);
+    return { deletedCount: 1 };
   }
   find(query = {}) {
     let rows = this.rows.filter(row => Object.entries(query).every(([key, value]) => {
@@ -155,6 +162,36 @@ test('Gemini errors expose safe timeout, quota, network, invalid-response, and m
     article: { title: 'सहरसा समाचार', body: 'स्रोत में खबर का पर्याप्त विवरण उपलब्ध कराया गया है।' },
     apiKey: 'test-secret', categories, locations: ['Saharsa Sadar', 'Unknown'],
     trustedLocation: 'Saharsa Sadar', ...overrides
+  });
+
+  test('Worker bulk actions enforce roles and preserve approval and verification gates', async () => {
+    const db = makeDb({
+      _id: 'worker-approved', title: 'सहरसा विद्यालय की पुष्टि की गई खबर',
+      body: 'मूल स्रोत के अनुसार विद्यालय में कार्यक्रम आयोजित किया गया।', status: 'APPROVED', verified: true
+    });
+    db.collections.articles.rows.push(
+      { _id: 'worker-pending', title: 'सहरसा में दुर्घटना', body: 'घटना की पुष्टि जारी है।', status: 'NEEDS_VERIFICATION', verified: false },
+      { _id: 'worker-ai', title: 'स्वीकृत AI खबर', body: 'स्रोत से सत्यापित विवरण।', status: 'APPROVED', verified: true, aiDraftId: 'missing-approved-draft' },
+      { _id: 'worker-delete', title: 'हटाई जाने वाली खबर', body: 'यह रिकॉर्ड bulk delete परीक्षण के लिए है।', status: 'NEW', verified: false }
+    );
+    const denied = await executeBulkArticleAction({
+      db, user: { role: 'PUBLIC' }, action: 'DELETE', ids: ['worker-delete']
+    });
+    assert.equal(denied.status, 403);
+    const publish = await executeBulkArticleAction({
+      db, user: { id: 'editor-1', role: 'EDITOR' }, action: 'PUBLISHED',
+      ids: ['worker-approved', 'worker-pending', 'worker-ai']
+    });
+    assert.equal(publish.status, 200);
+    assert.equal(publish.body.successCount, 1);
+    assert.equal(publish.body.failedCount, 2);
+    assert.equal(db.collections.articles.rows.find(row => row._id === 'worker-approved').status, 'PUBLISHED');
+    assert.equal(db.collections.articles.rows.find(row => row._id === 'worker-pending').status, 'NEEDS_VERIFICATION');
+    const deletion = await executeBulkArticleAction({
+      db, user: { id: 'admin-1', role: 'ADMIN' }, action: 'DELETE', ids: ['worker-delete']
+    });
+    assert.equal(deletion.body.results[0].status, 'DELETED');
+    assert.equal(db.collections.articles.rows.some(row => row._id === 'worker-delete'), false);
   });
 
   await assert.rejects(request({ apiKey: '' }), error => error instanceof GeminiApiError && error.status === 503 && error.code === 'NOT_CONFIGURED');

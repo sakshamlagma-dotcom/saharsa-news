@@ -7,9 +7,33 @@ let currentUser = null;
 let appConfig = null;
 let inboxCounts = { all: 0, review: 0, draft: 0, approved: 0 };
 let readyToPublishCount = 0;
+const selectedStoryIds = new Set();
 let storyPage = 1;
 let storyTotal = 0;
 const storyPageSize = 100;
+const iconPaths = {
+  'check-square': '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="m9 12 2 2 4-4"/>',
+  'check-circle': '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="m9 11 3 3L22 4"/>',
+  'clock': '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+  'file-text': '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"/><path d="M14 2v6h6M8 13h8M8 17h8"/>',
+  'globe': '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
+  'layout-dashboard': '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>',
+  'lock-keyhole': '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/><circle cx="12" cy="16" r="1"/><path d="M12 17v2"/>',
+  'lock-keyhole-open': '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/><circle cx="12" cy="16" r="1"/><path d="M12 17v2"/>',
+  'newspaper': '<path d="M4 22h14a2 2 0 0 0 2-2V7H6a2 2 0 0 0-2 2v13Z"/><path d="M18 7V4a2 2 0 0 0-2-2H8"/><path d="M8 11h8M8 15h6"/>',
+  'pencil': '<path d="M17 3a2.85 2.85 0 0 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/>',
+  'plus': '<path d="M12 5v14M5 12h14"/>',
+  'refresh-cw': '<path d="M20 7v5h-5"/><path d="M4 17v-5h5"/><path d="M5.64 9A7 7 0 0 1 18 7l2 5M4 12l2 5a7 7 0 0 0 12.36-2"/>',
+  'send': '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+  'settings': '<circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.7 1l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.7-1l-1.7.7-1.4-2.4 1.4-1.1a8 8 0 0 1 0-2l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.7-1l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.7 1l1.7-.7 1.4 2.4-1.4 1.1a8 8 0 0 1 0 2Z"/>',
+  'shield-check': '<path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11"/><path d="m9 12 2 2 4-4"/>',
+  'trash-2': '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="m19 6-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/>',
+  'x-circle': '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6M9 9l6 6"/>'
+};
+
+function icon(name, size = 16) {
+  return `<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${iconPaths[name] || iconPaths['check-circle']}</svg>`;
+}
 
 const toUiStatus = status => ({
   PENDING_REVIEW: 'review', NEEDS_VERIFICATION: 'review', NEW: 'draft', VERIFIED: 'verified',
@@ -111,7 +135,7 @@ function renderStories() {
     all: Number(inboxCounts.all ?? stories.length),
     review: Number(inboxCounts.review ?? stories.filter(story => story.status === 'review').length),
     draft: Number(inboxCounts.draft ?? stories.filter(story => ['draft', 'verified'].includes(story.status)).length),
-    approved: Number(inboxCounts.approved ?? stories.filter(story => ['approved', 'published'].includes(story.status)).length)
+    approved: Number(inboxCounts.approved ?? stories.filter(story => story.status === 'approved').length)
   };
   $('#total').textContent = counts.all;
   $('#pending').textContent = counts.review;
@@ -121,13 +145,14 @@ function renderStories() {
   $('#review-count').textContent = counts.review;
   $('#draft-count').textContent = counts.draft;
   $('#approved-count').textContent = counts.approved;
+  $('#published-count').textContent = Number(inboxCounts.published ?? stories.filter(story => story.status === 'published').length);
   const moreStories = $('#load-more-stories');
   moreStories.hidden = stories.length >= storyTotal;
   moreStories.textContent = `${Math.max(0, storyTotal - stories.length)} और खबरें लोड करें`;
 
   const shown = storyFilter === 'all' ? stories : stories.filter(story => {
     if (storyFilter === 'draft') return ['draft', 'verified'].includes(story.status);
-    if (storyFilter === 'approved') return ['approved', 'published'].includes(story.status);
+    if (storyFilter === 'approved') return story.status === 'approved';
     return story.status === storyFilter;
   });
   $('#story-list').innerHTML = shown.length ? shown.map(story => {
@@ -135,15 +160,112 @@ function renderStories() {
     const statusLabel = { review: 'समीक्षा बाकी', draft: 'ड्राफ्ट', verified: 'सत्यापित', approved: 'स्वीकृत', published: 'प्रकाशित', rejected: 'अस्वीकृत' }[story.status] || 'समीक्षा बाकी';
     const controls = [];
     if (['draft', 'review', 'verified'].includes(story.status)) controls.push(`<button class="mini-btn" data-action="ai" data-id="${escapeHtml(story.id)}">✳ AI मसौदा</button>`);
-    if (['draft', 'review'].includes(story.status)) controls.push(`<button class="mini-btn ok" data-action="VERIFIED" data-id="${escapeHtml(story.id)}">✓ सत्यापित</button>`);
-    if (['draft', 'review', 'verified'].includes(story.status)) controls.push(`<button class="mini-btn ok" data-action="APPROVED" data-id="${escapeHtml(story.id)}">स्वीकृत करें</button>`);
-    if (['review', 'draft', 'verified'].includes(story.status)) controls.push(`<button class="mini-btn" data-action="REJECTED" data-id="${escapeHtml(story.id)}">अस्वीकार</button>`);
-    if (story.status !== 'published' && story.status !== 'rejected') controls.push(`<button class="mini-btn" data-action="edit-story" data-id="${escapeHtml(story.id)}">संपादित करें</button>`);
-    if (story.status === 'approved') controls.push(`<button class="mini-btn ok" data-action="PUBLISHED" data-id="${escapeHtml(story.id)}">प्रकाशित करें ↗</button>`);
-    controls.push(`<button class="mini-btn" data-action="delete" data-id="${escapeHtml(story.id)}">हटाएं</button>`);
-    return `<article class="story"><div class="story-top"><div><h3>${escapeHtml(story.title)}</h3><p>${escapeHtml(story.summary || story.body || '')}</p></div><span class="badge ${story.status === 'verified' ? 'draft' : story.status === 'published' || story.status === 'approved' ? 'approved' : story.status === 'rejected' ? 'off' : 'review'}">${statusLabel}</span></div><div class="story-meta"><span>${escapeHtml(story.sourceName || 'न्यूज़रूम')}</span><span class="sep">•</span><span>${escapeHtml(story.region || story.location || 'क्षेत्र नहीं दिया')}</span><span class="sep">•</span><span>${formatDate(story.discoveredAt || story.createdAt)}</span>${story.sourcePublishedAt ? `<span class="sep">•</span><span>स्रोत तारीख ${formatDate(story.sourcePublishedAt)}</span>` : ''}</div><div class="story-actions">${sourceLink ? `<a class="mini-btn" href="${escapeHtml(sourceLink)}" target="_blank" rel="noopener noreferrer">मूल खबर खोलें ↗</a>` : ''}${controls.join('')}</div></article>`;
+    if (['draft', 'review'].includes(story.status)) controls.push(`<button class="mini-btn ok" data-action="VERIFIED" data-id="${escapeHtml(story.id)}">${icon('shield-check')} सत्यापित</button>`);
+    if (['draft', 'review', 'verified'].includes(story.status)) controls.push(`<button class="mini-btn ok" data-action="APPROVED" data-id="${escapeHtml(story.id)}">${icon('check-circle')} स्वीकृत करें</button>`);
+    if (['review', 'draft', 'verified'].includes(story.status)) controls.push(`<button class="mini-btn reject-btn" data-action="REJECTED" data-id="${escapeHtml(story.id)}">${icon('x-circle')} अस्वीकार</button>`);
+    if (story.status !== 'published' && story.status !== 'rejected') controls.push(`<button class="mini-btn" data-action="edit-story" data-id="${escapeHtml(story.id)}">${icon('pencil')} संपादित करें</button>`);
+    if (story.status === 'approved') controls.push(`<button class="mini-btn publish-btn" data-action="PUBLISHED" data-id="${escapeHtml(story.id)}">${icon('send')} प्रकाशित करें</button>`);
+    controls.push(`<button class="mini-btn delete-btn" data-action="delete" data-id="${escapeHtml(story.id)}">${icon('trash-2')} हटाएं</button>`);
+    const badgeClass = story.status === 'published' ? 'published' : story.status === 'approved' ? 'approved' : story.status === 'verified' ? 'verified' : story.status === 'rejected' ? 'rejected' : story.status === 'draft' ? 'draft' : 'review';
+    const selection = `<label class="story-select"><input type="checkbox" data-select-story="${escapeHtml(story.id)}" ${selectedStoryIds.has(story.id) ? 'checked' : ''} aria-label="खबर चुनें: ${escapeHtml(story.title)}"></label>`;
+    return `<article class="story ${selectedStoryIds.has(story.id) ? 'selected' : ''}">${selection}<div class="story-content"><div class="story-top"><div><h3>${escapeHtml(story.title)}</h3><p>${escapeHtml(story.summary || story.body || '')}</p></div><span class="badge ${badgeClass}">${story.status === 'published' ? icon('globe', 13) : story.status === 'review' ? icon('clock', 13) : ''}${statusLabel}</span></div><div class="story-meta"><span>${escapeHtml(story.sourceName || 'न्यूज़रूम')}</span><span class="sep">•</span><span>${escapeHtml(story.region || story.location || 'क्षेत्र नहीं दिया')}</span><span class="sep">•</span><span>${formatDate(story.discoveredAt || story.createdAt)}</span>${story.sourcePublishedAt ? `<span class="sep">•</span><span>स्रोत तारीख ${formatDate(story.sourcePublishedAt)}</span>` : ''}</div><div class="story-actions">${sourceLink ? `<a class="mini-btn" href="${escapeHtml(sourceLink)}" target="_blank" rel="noopener noreferrer">मूल खबर खोलें ↗</a>` : ''}${controls.join('')}</div></div></article>`;
   }).join('') : '<div class="empty"><div class="empty-icon">▤</div>अभी यहाँ कोई खबर नहीं है।<br>सुपर एडमिन RSS source जोड़ सकता है।</div>';
+  renderSelectionControls(shown);
 }
+
+function renderSelectionControls(shown) {
+  const selected = stories.filter(story => selectedStoryIds.has(story.id));
+  const selectAll = $('#select-all-stories');
+  selectAll.checked = shown.length > 0 && shown.every(story => selectedStoryIds.has(story.id));
+  selectAll.indeterminate = shown.some(story => selectedStoryIds.has(story.id)) && !selectAll.checked;
+  $('#selection-count').textContent = `${selected.length} चुनी गईं`;
+  $('#bulk-selected-count').textContent = selected.length;
+  $('#bulk-action-bar').hidden = !selected.length;
+  $('#bulk-publish').disabled = !selected.length || selected.some(story => story.status !== 'approved');
+  $('#bulk-publish').title = selected.some(story => story.status !== 'approved')
+    ? 'Bulk publish के लिए सभी चुनी खबरें स्वीकृत हों'
+    : 'चुनी हुई स्वीकृत खबरें प्रकाशित करें';
+}
+
+function renderSecurityState(user) {
+  const panel = $('#security-panel');
+  const unlocked = Boolean(user);
+  panel.classList.toggle('unlocked', unlocked);
+  panel.classList.toggle('locked', !unlocked);
+  $('#security-icon').innerHTML = icon(unlocked ? 'lock-keyhole-open' : 'lock-keyhole', 23);
+  $('#security-title').textContent = unlocked ? 'डैशबोर्ड अनलॉक है' : 'डैशबोर्ड लॉक है';
+  $('#security-copy').textContent = unlocked
+    ? `${user.email} · ${user.role.replaceAll('_', ' ')}`
+    : 'प्रकाशन और संपादन के लिए लॉगिन करें।';
+  $('#security-state').textContent = unlocked ? 'सुरक्षित सत्र' : 'लॉक्ड';
+  const lockButton = $('#dashboard-lock');
+  lockButton.hidden = !unlocked;
+  lockButton.innerHTML = `${icon('lock-keyhole')} डैशबोर्ड लॉक करें`;
+}
+
+function showActionConfirmation({ title, message, confirmLabel, danger = false, iconName = 'shield-check' }) {
+  const dialog = $('#action-confirm-dialog');
+  const button = $('#confirm-action');
+  $('#confirm-icon').innerHTML = icon(iconName, 22);
+  $('#confirm-title').textContent = title;
+  $('#confirm-copy').textContent = message;
+  button.textContent = confirmLabel;
+  button.classList.toggle('danger', danger);
+  dialog.returnValue = '';
+  return new Promise(resolve => {
+    const handleClose = () => resolve(dialog.returnValue === 'confirm');
+    dialog.addEventListener('close', handleClose, { once: true });
+    dialog.showModal();
+  });
+}
+
+async function runBulkAction(action) {
+  const ids = stories.filter(story => selectedStoryIds.has(story.id)).map(story => story.id);
+  if (!ids.length) return;
+  if (action === 'PUBLISHED' && ids.some(id => stories.find(story => story.id === id)?.status !== 'approved')) {
+    toast('सिर्फ स्वीकृत खबरें प्रकाशित की जा सकती हैं।');
+    return;
+  }
+  const deleting = action === 'DELETE';
+  const confirmed = await showActionConfirmation({
+    title: deleting ? 'चुनी खबरें हटाएं?' : 'चुनी खबरें प्रकाशित करें?',
+    message: deleting
+      ? `${ids.length} खबरें स्थायी रूप से हटेंगी। यह कार्रवाई वापस नहीं की जा सकती।`
+      : `${ids.length} स्वीकृत खबरें वेबसाइट पर प्रकाशित होंगी। स्रोत और सत्यापन की पुष्टि करें।`,
+    confirmLabel: deleting ? 'हटाएं' : 'प्रकाशित करें',
+    danger: deleting,
+    iconName: deleting ? 'trash-2' : 'send'
+  });
+  if (!confirmed) return;
+
+  const button = deleting ? $('#bulk-delete') : $('#bulk-publish');
+  button.disabled = true;
+  button.classList.add('is-loading');
+  try {
+    const response = await fetch('/api/articles/bulk', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action, ids })
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Bulk कार्रवाई पूरी नहीं हुई।');
+    selectedStoryIds.clear();
+    for (const result of result.results) if (result.status === 'FAILED') selectedStoryIds.add(result.id);
+    const completed = result.successCount || 0;
+    const failed = result.failedCount || 0;
+    toast(failed ? `${completed} पूरी · ${failed} नहीं हो सकीं।` : deleting ? `${completed} खबरें हटाई गईं।` : `${completed} खबरें प्रकाशित हुईं।`);
+    await load();
+  } catch (error) {
+    toast(error.message || 'Bulk कार्रवाई में त्रुटि हुई।');
+  } finally {
+    button.classList.remove('is-loading');
+    button.disabled = false;
+  }
+}
+
+document.querySelectorAll('.icon-slot[data-icon]').forEach(element => {
+  element.innerHTML = icon(element.dataset.icon);
+});
 
 function populateSelect(select, values, selected = '') {
   if (!select) return;
@@ -249,10 +371,12 @@ async function showAuth() {
     currentUser = data.user;
     isSuperAdmin = data.user.role === 'SUPER_ADMIN';
     $('#auth-screen').hidden = true;
+    renderSecurityState(data.user);
     return data.user;
   }
   currentUser = null;
   isSuperAdmin = false;
+  renderSecurityState(null);
   isSetup = data.setupRequired;
   $('#auth-title').textContent = isSetup ? 'पहला Admin बनाएं' : 'संपादक लॉगिन';
   $('#auth-copy').textContent = isSetup ? 'यह account newsroom का SUPER_ADMIN होगा।' : 'डैशबोर्ड खोलने के लिए साइन इन करें।';
@@ -276,9 +400,11 @@ async function load() {
     const [articleResult, config, dashboard] = await Promise.all([articlesResponse.json(), configResponse.json(), dashboardResponse.json()]);
     appConfig = config;
     stories = articleResult.items.map(article => ({ ...article, status: toUiStatus(article.status) }));
+    const loadedStoryIds = new Set(stories.map(story => story.id));
+    for (const id of selectedStoryIds) if (!loadedStoryIds.has(id)) selectedStoryIds.delete(id);
     storyPage = articleResult.page || 1;
     storyTotal = Number(articleResult.total) || 0;
-    inboxCounts = dashboard.inbox || { all: articleResult.total, review: dashboard.pending, draft: dashboard.drafts, approved: dashboard.approved + dashboard.published };
+    inboxCounts = dashboard.inbox || { all: articleResult.total, review: dashboard.pending, draft: dashboard.drafts, approved: dashboard.approved, published: dashboard.published };
     readyToPublishCount = Number(dashboard.approved) || 0;
     populateSelect($('#ai-category'), config.categories, 'सहरसा');
     populateSelect($('#ai-location'), [...new Set([...config.locations, ...(config.articleLocations || [])])], config.locations[0]);
@@ -358,6 +484,7 @@ $('#auth-form').addEventListener('submit', async event => {
   $('#auth-error').textContent = '';
   currentUser = data.user;
   isSuperAdmin = data.user.role === 'SUPER_ADMIN';
+  renderSecurityState(data.user);
   await load();
 });
 
@@ -440,16 +567,90 @@ $('#story-list').addEventListener('click', async event => {
   }
   let response;
   if (button.dataset.action === 'delete') {
-    if (!confirm('क्या इस खबर को न्यूज़रूम से हटाएं?')) return;
-    response = await fetch(`/api/articles/${button.dataset.id}`, { method: 'DELETE' });
+    if (!await showActionConfirmation({
+      title: 'यह खबर हटाएं?', message: 'यह खबर न्यूज़रूम से स्थायी रूप से हटेगी। यह कार्रवाई वापस नहीं की जा सकती।',
+      confirmLabel: 'खबर हटाएं', danger: true, iconName: 'trash-2'
+    })) return;
+    button.disabled = true;
+    button.classList.add('is-loading');
+    try { response = await fetch(`/api/articles/${button.dataset.id}`, { method: 'DELETE' }); }
+    catch { toast('खबर हटाते समय नेटवर्क त्रुटि हुई।'); return; }
+    finally { button.disabled = false; button.classList.remove('is-loading'); }
   } else {
-    response = await fetch(`/api/articles/${button.dataset.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: button.dataset.action }) });
+    if (button.dataset.action === 'PUBLISHED' && !await showActionConfirmation({
+      title: 'खबर प्रकाशित करें?', message: 'यह खबर सार्वजनिक वेबसाइट पर दिखाई देगी। मूल स्रोत और मानव सत्यापन की पुष्टि करें।',
+      confirmLabel: 'अभी प्रकाशित करें', iconName: 'send'
+    })) return;
+    button.disabled = true;
+    button.classList.add('is-loading');
+    try {
+      response = await fetch(`/api/articles/${button.dataset.id}/status`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ status: button.dataset.action })
+      });
+    } catch { toast('कार्रवाई करते समय नेटवर्क त्रुटि हुई।'); return; }
+    finally { button.disabled = false; button.classList.remove('is-loading'); }
   }
   const data = response.status === 204 ? {} : await response.json();
   if (!response.ok) { toast(data.error || 'कार्रवाई पूरी नहीं हुई'); return; }
   const labels = { VERIFIED: 'सत्यापित', APPROVED: 'स्वीकृत', PUBLISHED: 'प्रकाशित', REJECTED: 'अस्वीकृत' };
   toast(button.dataset.action === 'delete' ? 'खबर हटाई गई।' : `खबर ${labels[button.dataset.action] || 'अपडेट'} हुई।`);
   await load();
+});
+
+$('#story-list').addEventListener('change', event => {
+  const checkbox = event.target.closest('[data-select-story]');
+  if (!checkbox) return;
+  if (checkbox.checked) selectedStoryIds.add(checkbox.dataset.selectStory);
+  else selectedStoryIds.delete(checkbox.dataset.selectStory);
+  renderStories();
+});
+
+$('#select-all-stories').addEventListener('change', event => {
+  const visible = storyFilter === 'all' ? stories : stories.filter(story => {
+    if (storyFilter === 'draft') return ['draft', 'verified'].includes(story.status);
+    if (storyFilter === 'approved') return story.status === 'approved';
+    return story.status === storyFilter;
+  });
+  for (const story of visible) {
+    if (event.currentTarget.checked) selectedStoryIds.add(story.id);
+    else selectedStoryIds.delete(story.id);
+  }
+  renderStories();
+});
+$('#bulk-publish').addEventListener('click', () => runBulkAction('PUBLISHED'));
+$('#bulk-delete').addEventListener('click', () => runBulkAction('DELETE'));
+$('#bulk-clear').addEventListener('click', () => {
+  selectedStoryIds.clear();
+  renderStories();
+});
+
+$('#dashboard-lock').addEventListener('click', async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  button.classList.add('is-loading');
+  try {
+    const response = await fetch('/api/auth/logout', { method: 'POST' });
+    if (!response.ok) {
+      const result = await response.json();
+      throw new Error(result.error || 'डैशबोर्ड लॉक नहीं हो पाया।');
+    }
+    currentUser = null;
+    isSuperAdmin = false;
+    selectedStoryIds.clear();
+    renderSecurityState(null);
+    $('#auth-title').textContent = 'संपादक लॉगिन';
+    $('#auth-copy').textContent = 'डैशबोर्ड अनलॉक करने के लिए साइन इन करें।';
+    $('#auth-screen').hidden = false;
+    $('#auth-form [name=password]').value = '';
+    $('#auth-form [name=email]').focus();
+    toast('सत्र लॉक किया गया।');
+  } catch (error) {
+    toast(error.message || 'डैशबोर्ड लॉक नहीं हो पाया।');
+  } finally {
+    button.disabled = false;
+    button.classList.remove('is-loading');
+  }
 });
 
 $('#edit-story-form').addEventListener('submit', async event => {
