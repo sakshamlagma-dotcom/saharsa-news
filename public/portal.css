@@ -131,6 +131,15 @@ section[hidden] { display: none !important; }
 .loading-card { min-height: 240px; border: 1px solid var(--line); background: linear-gradient(100deg, #f4f5f7 25%, #fafbfc 40%, #f4f5f7 60%); background-size: 200% 100%; animation: skeleton 1.4s infinite; }
 @keyframes skeleton { to { background-position-x: -200%; } }
 .empty { grid-column: 1 / -1; padding: 32px 16px; border: 1px dashed #d5dbe2; color: #64748b; text-align: center; line-height: 1.8; }
+.news-empty-state { display: grid; justify-items: center; gap: 8px; min-height: 230px; align-content: center; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.empty-news-mark { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: #f3f5f7; color: #8993a0; font-size: 22px; }
+.news-empty-state h3 { margin: 4px 0 0; color: var(--ink); font-size: 15px; }
+.news-empty-state p { margin: 0; color: var(--muted); font-size: 11px; }
+.pagination { display: flex; align-items: center; justify-content: center; gap: 16px; margin: 22px 0 0; color: #667085; font-size: 10px; }
+.pagination[hidden] { display: none; }
+.pagination-button { min-height: 36px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 4px; color: var(--red); background: #fff; cursor: pointer; font: 700 10px var(--font); }
+.pagination-button:hover:not(:disabled) { border-color: var(--red); background: #fff8f8; }
+.pagination-button:disabled { cursor: not-allowed; opacity: .48; }
 
 .district { display: flex; align-items: center; justify-content: space-between; gap: 30px; margin: 38px 0; padding: 26px 30px; background: var(--surface); }
 .district h2 { margin: 7px 0; color: var(--ink); font-size: 19px; }

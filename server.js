@@ -15,6 +15,7 @@ import { GeminiApiError, generateGeminiDraft, resolveGeminiModel, validateGemini
 const root = path.dirname(fileURLToPath(import.meta.url));
 const locations = SAHARSA_BLOCKS;
 const categories = ['सहरसा', 'राजनीति', 'अपराध', 'शिक्षा', 'रोजगार', 'स्वास्थ्य', 'खेल', 'व्यापार', 'गांव की खबरें', 'सरकारी योजनाएं', 'बिहार', 'देश', 'मौसम', 'अन्य'];
+const RSS_MAX_AGE_DAYS = 7;
 const sensitive = /अपराध|हत्या|दुर्घटना|आरोप|बलात्कार|चोरी|पुलिस|राजनीति|घायल|मौत|मृत्यु|crime|death|accident|allegation/i;
 const collectionNames = { users: 'render_users', sessions: 'render_sessions', articles: 'render_articles', sources: 'render_news_sources', audit: 'render_audit_logs' };
 let activeDiscoveryPromise = null;
@@ -34,9 +35,22 @@ function articleRow(row) {
     isBreaking: row.is_breaking === true || row.is_breaking === 1 || row.isBreaking === true,
     isTrending: row.is_trending === true || row.is_trending === 1 || row.isTrending === true,
     region: row.rss_region || row.location, sourcePublishedAt: row.source_published_at || null, discoveredAt: row.discovered_at || null,
-    verified: Boolean(row.verified), authorId: row.author_id || null, createdAt: row.created_at,
+    verified: Boolean(row.verified), requiresAdminVerification: row.requires_admin_verification === true,
+    sensitiveReviewRequired: row.sensitive_review_required === true, sensitiveVerified: row.sensitive_verified === true || row.sensitive_verified === 1,
+    submissionType: row.submission_type || 'rss',
+    authorId: row.author_id || null, createdAt: row.created_at,
     updatedAt: row.updated_at, publishedAt: row.published_at || null
   } : null;
+}
+function publicArticleRow(row) {
+  const article = articleRow(row);
+  if (!article) return null;
+  delete article.requiresAdminVerification;
+  delete article.sensitiveReviewRequired;
+  delete article.sensitiveVerified;
+  delete article.submissionType;
+  delete article.authorId;
+  return article;
 }
 function aiDraftRow(row) {
   return row ? {
@@ -98,12 +112,26 @@ function safeTokenMatches(provided, configured) {
 
 function enabledFilter() { return { $in: [1, true] }; }
 function isEnabled(source) { return source?.enabled === true || source?.enabled === 1; }
+function feedErrorCode(error) {
+  return typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{1,39}$/.test(error.code) ? error.code : 'FETCH_FAILED';
+}
+function sourceStatus(source) {
+  const errorCode = source.last_error_code || '';
+  const blocked = ['ROBOTS_DENIED', 'ACCESS_RESTRICTED'].includes(errorCode) ||
+    (!errorCode && /robots\.txt|HTTP 40[13]/i.test(source.last_error || ''));
+  if (blocked) return 'BLOCKED';
+  if (!isEnabled(source)) return 'DISABLED';
+  if (source.last_error) return 'FAILED';
+  if (!source.last_success) return 'UNVERIFIED';
+  return 'ACTIVE';
+}
 function sourceDto(source) {
   return {
     id: source.id, name: source.name, url: source.url, type: source.type || 'RSS',
     category: source.category || 'सहरसा', region: source.region || 'Saharsa Sadar', enabled: isEnabled(source),
     reliability: source.reliability ?? 50, lastFetched: source.last_fetched || null,
     lastSuccess: source.last_success || null, lastError: source.last_error || null,
+    lastErrorCode: source.last_error_code || null, status: sourceStatus(source),
     discoveredCount: Number(source.discovered_count) || 0, lastTestItemCount: Number(source.last_test_item_count) || 0,
     createdAt: source.created_at || null
   };
@@ -117,6 +145,10 @@ function titlePattern(title) {
   return new RegExp(`^${String(title).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
 }
 
+function escapedSearchPattern(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 async function ingestOneSource({ source, sources, articles, fetchFeed }) {
   const fetchedAt = now();
   if (source.id) await sources.updateOne({ id: source.id }, { $set: { last_fetched: fetchedAt } });
@@ -125,6 +157,8 @@ async function ingestOneSource({ source, sources, articles, fetchFeed }) {
     let added = 0;
     let duplicates = 0;
     for (const item of feed.items.slice(0, 50)) {
+      const sourcePublishedAt = item.publishedAt ? Date.parse(item.publishedAt) : NaN;
+      if (Number.isFinite(sourcePublishedAt) && sourcePublishedAt < Date.now() - RSS_MAX_AGE_DAYS * 24 * 60 * 60 * 1000) continue;
       const title = String(item.title || '').trim().slice(0, 300);
       const titleKey = normalizeTitle(title);
       const canonicalUrl = canonicalizeArticleUrl(item.link, feed.finalUrl || source.url);
@@ -144,17 +178,24 @@ async function ingestOneSource({ source, sources, articles, fetchFeed }) {
         source_url: canonicalUrl, source_name: source.name, category: source.category || 'सहरसा', location,
         featured_image: safeImageUrl(item.featuredImage, canonicalUrl) || '',
         rss_region: location, rss_source_id: source.id || null, canonical_url: canonicalUrl, rss_title_key: titleKey,
-        source_published_at: item.publishedAt || null, discovered_at: timestamp,
+        source_published_at: Number.isFinite(sourcePublishedAt) ? new Date(sourcePublishedAt).toISOString() : null, discovered_at: timestamp,
         status: 'PENDING_REVIEW', verified: 0, author_id: null, created_at: timestamp, updated_at: timestamp, published_at: null
       };
       try { await articles.insertOne(row); added++; }
       catch (error) { if (error?.code === 11000) duplicates++; else throw error; }
     }
-    if (source.id) await sources.updateOne({ id: source.id }, { $set: { last_success: now(), last_error: null }, $inc: { discovered_count: added } });
+    if (source.id) await sources.updateOne({ id: source.id }, { $set: { last_success: now(), last_error: null, last_error_code: null }, $inc: { discovered_count: added } });
     return { added, duplicates, error: null };
   } catch (error) {
     const message = safeFeedMessage(error);
-    if (source.id) await sources.updateOne({ id: source.id }, { $set: { last_error: message } });
+    const errorCode = feedErrorCode(error);
+    if (source.id) await sources.updateOne({ id: source.id }, {
+      $set: {
+        last_error: message,
+        last_error_code: errorCode,
+        ...(sourceStatus({ ...source, last_error: message, last_error_code: errorCode }) === 'BLOCKED' ? { enabled: 0 } : {})
+      }
+    });
     return { added: 0, duplicates: 0, error: message };
   }
 }
@@ -187,6 +228,14 @@ export async function runRssDiscovery(db, { env = process.env, fetchFeed = fetch
       const feeds = [...configured, ...legacyFeeds];
       job.source_count = feeds.length;
       await jobs.updateOne({ _id: job._id }, { $set: { source_count: job.source_count } });
+      if (!feeds.length) {
+        job.state = 'SKIPPED';
+        job.skip_reason = 'no_enabled_sources';
+        job.finished_at = now();
+        const { _id: _skippedJobId, ...skippedJob } = job;
+        await jobs.updateOne({ _id: job._id }, { $set: skippedJob });
+        return { jobId: job.id, state: job.state, reason: job.skip_reason, added: 0, duplicates: 0, sourceCount: 0, processedSources: 0, errors: [] };
+      }
       let nextFeed = 0;
       const workerCount = Math.min(4, feeds.length);
       await Promise.all(Array.from({ length: workerCount }, async () => {
@@ -326,6 +375,7 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, ge
   const settings = db.collection('render_settings');
   const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHeaders: true, legacyHeaders: false });
   const rssTestLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHeaders: true, legacyHeaders: false });
+  const articleSubmissionLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHeaders: true, legacyHeaders: false });
   const aiDraftLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false });
   const automationLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false });
   const countEnabledSources = () => sources.countDocuments({ enabled: enabledFilter() });
@@ -350,7 +400,9 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, ge
       featured_image: fields.featuredImage || '',
       image_caption: fields.imageCaption || '', image_alt: fields.imageAlt || fields.title,
       is_featured: Boolean(fields.isFeatured), is_breaking: Boolean(fields.isBreaking), is_trending: Boolean(fields.isTrending),
-      status: fields.status, verified: 0, author_id: req.session.user?.id || null, created_at: timestamp, updated_at: timestamp, published_at: null
+      status: fields.status, verified: 0, sensitive_verified: 0, requires_admin_verification: Boolean(fields.requiresAdminVerification),
+      sensitive_review_required: Boolean(fields.sensitiveReviewRequired), submission_type: fields.submissionType || 'manual',
+      author_id: req.session.user?.id || null, created_at: timestamp, updated_at: timestamp, published_at: null
     };
     await articles.insertOne(row);
     return articleRow(row);
@@ -374,7 +426,7 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, ge
     }
   });
   app.get('/api/config', async (_req, res) => res.json({ siteName: env.SITE_NAME || 'Saharsa News', tagline: 'सहरसा की हर खबर, सबसे पहले।', locations, articleLocations: ARTICLE_LOCATIONS, categories, rssRegions, integrations: { rss: Boolean(await countEnabledSources() || env.RSS_FEEDS?.trim()), ai: Boolean(env.GEMINI_API_KEY), cloudinary: Boolean(env.CLOUDINARY_CLOUD_NAME && env.CLOUDINARY_API_KEY && env.CLOUDINARY_API_SECRET), facebook: Boolean(env.META_PAGE_ACCESS_TOKEN && env.META_PAGE_ID), instagram: Boolean(env.INSTAGRAM_ACCOUNT_ID && env.META_PAGE_ACCESS_TOKEN) } }));
-  app.post('/api/media/sign', requireRole('SUPER_ADMIN', 'ADMIN', 'EDITOR'), (req, res) => {
+  app.post('/api/media/sign', requireRole('SUPER_ADMIN', 'ADMIN', 'EDITOR', 'REPORTER'), (req, res) => {
     if (!env.CLOUDINARY_CLOUD_NAME || !env.CLOUDINARY_API_KEY || !env.CLOUDINARY_API_SECRET) {
       return res.status(503).json({ error: 'Cloudinary image uploads are not configured.' });
     }
@@ -533,7 +585,8 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, ge
     }
     const verifiedForApproval = article.status === 'VERIFIED' ||
       (article.status === 'APPROVED' && article.ai_draft_id === record.id && Boolean(article.verified));
-    if (sensitive.test(`${article.title} ${article.body} ${draft.headline} ${draft.body}`) && !verifiedForApproval) {
+    const manualSubmission = article.requires_admin_verification === true;
+    if (!manualSubmission && sensitive.test(`${article.title} ${article.body} ${draft.headline} ${draft.body}`) && !verifiedForApproval) {
       return res.status(422).json({ error: 'संवेदनशील खबर के लिए पहले संपादक द्वारा स्रोत और तथ्यों का verification जरूरी है।' });
     }
     if (record.status === 'NEEDS_EDITOR_REVIEW') {
@@ -543,7 +596,11 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, ge
     const updatedArticle = await articles.updateOne({ id: article.id, status: article.status }, { $set: {
       title: draft.headline, slug: slugifyHindi(draft.headline), summary: draft.summary, body: draft.body,
       seo_title: draft.seoTitle, seo_description: draft.seoDescription, category: draft.category,
-      location: draft.location, status: 'APPROVED', verified: 1, ai_draft_id: record.id, updated_at: now()
+      location: draft.location, status: manualSubmission ? 'PENDING_REVIEW' : 'APPROVED',
+      verified: manualSubmission ? 0 : 1,
+      sensitive_verified: manualSubmission ? 0 : article.sensitive_verified || 0,
+      sensitive_review_required: manualSubmission ? sensitive.test(`${draft.headline} ${draft.body}`) : article.sensitive_review_required,
+      ai_draft_id: record.id, updated_at: now()
     } });
     if (!updatedArticle.matchedCount) return res.status(409).json({ error: 'मूल खबर बदल गई है। Refresh करके पुनः प्रयास करें।' });
     const finalizedDraft = await aiDrafts.updateOne({ id: record.id, status: 'APPROVING' }, { $set: { status: 'APPROVED', updated_at: now() } });
@@ -551,23 +608,31 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, ge
     await addAudit(req, 'ai_draft_approved', 'article', article.id, { draftId: record.id });
     res.json({ draft: aiDraftRow(await aiDrafts.findOne({ id: record.id })), article: articleRow(await articles.findOne({ id: article.id })) });
   });
-  app.post('/api/articles', requireAuth, async (req, res) => {
+  app.post('/api/articles', requireRole('SUPER_ADMIN', 'ADMIN', 'EDITOR', 'REPORTER'), articleSubmissionLimiter, async (req, res) => {
     const title = text(req.body?.title);
     const body = text(req.body?.body);
     const category = String(req.body?.category || 'सहरसा');
     const location = canonicalLocation(req.body?.location || locations[0]);
-    if (title.length < 5 || !body || body.length < 20) return res.status(400).json({ error: 'शीर्षक (कम से कम 5 अक्षर) और विवरण (कम से कम 20 अक्षर) आवश्यक हैं।' });
+    const sourceName = text(req.body?.sourceName || 'स्थानीय रिपोर्टर').slice(0, 120);
+    const sourceUrlInput = String(req.body?.sourceUrl || '').trim();
+    const canonicalSourceUrl = sourceUrlInput ? canonicalizeArticleUrl(sourceUrlInput) : null;
+    const sourceUrl = canonicalSourceUrl ? safeImageUrl(canonicalSourceUrl) : '';
+    if (title.length < 5 || title.length > 180 || body.length < 20 || body.length > 20000) return res.status(400).json({ error: 'शीर्षक 5–180 अक्षर और विवरण 20–20,000 अक्षरों के बीच होना चाहिए।' });
     if (!categories.includes(category) || !location || !ARTICLE_LOCATIONS.includes(location)) return res.status(400).json({ error: 'अमान्य category या location।' });
-    const status = sensitive.test(`${title} ${body}`) ? 'NEEDS_VERIFICATION' : 'NEW';
+    if (!sourceName) return res.status(400).json({ error: 'मूल स्रोत या रिपोर्टर का नाम आवश्यक है।' });
+    if (sourceUrlInput.length > 2048 || (sourceUrlInput && !sourceUrl)) return res.status(400).json({ error: 'मूल स्रोत के लिए सार्वजनिक HTTP(S) URL दें।' });
+    const sensitiveReviewRequired = sensitive.test(`${title} ${body}`);
+    const status = 'PENDING_REVIEW';
     const imageValue = String(req.body?.featuredImage || '').trim();
     const featuredImage = safeImageUrl(imageValue);
     if (imageValue && !featuredImage) return res.status(400).json({ error: 'फीचर इमेज के लिए सार्वजनिक HTTP(S) URL आवश्यक है।' });
     const article = await createArticle(req, {
-      title, body, sourceUrl: String(req.body?.sourceUrl || ''), sourceName: String(req.body?.sourceName || 'स्थानीय डेस्क'),
+      title, body, sourceUrl, sourceName,
       featuredImage, imageCaption: String(req.body?.imageCaption || '').trim().slice(0, 200),
       imageAlt: String(req.body?.imageAlt || '').trim().slice(0, 200) || title,
       isFeatured: parseBoolean(req.body?.isFeatured), isBreaking: parseBoolean(req.body?.isBreaking),
-      isTrending: parseBoolean(req.body?.isTrending), category, location, status
+      isTrending: parseBoolean(req.body?.isTrending), category, location, status, requiresAdminVerification: true,
+      sensitiveReviewRequired, submissionType: 'manual'
     });
     await addAudit(req, 'article_created', 'article', article.id, { status });
     res.status(201).json(article);
@@ -603,6 +668,13 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, ge
     }
     if ((updates.category && !categories.includes(updates.category)) || (updates.location !== undefined && (!updates.location || !ARTICLE_LOCATIONS.includes(updates.location)))) return res.status(400).json({ error: 'अमान्य category या location।' });
     if (!Object.keys(updates).length) return res.status(400).json({ error: 'अपडेट करने के लिए कोई मान्य field नहीं मिला।' });
+    if (row.requires_admin_verification === true) {
+      updates.status = 'PENDING_REVIEW';
+      updates.verified = 0;
+      updates.sensitive_verified = 0;
+      updates.sensitive_review_required = sensitive.test(`${updates.title ?? row.title} ${updates.body ?? row.body}`);
+      updates.published_at = null;
+    }
     updates.updated_at = now();
     await articles.updateOne({ id: row.id }, { $set: updates });
     await addAudit(req, 'article_updated', 'article', row.id, Object.keys(updates).filter(key => key !== 'updated_at'));
@@ -612,8 +684,29 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, ge
     const row = await articles.findOne({ id: req.params.id });
     if (!row) return res.sendStatus(404);
     const action = String(req.body?.status || '');
-    const allowed = ['VERIFIED', 'APPROVED', 'REJECTED', 'PUBLISHED'];
+    const allowed = ['VERIFIED', 'SENSITIVE_VERIFIED', 'APPROVED', 'REJECTED', 'PUBLISHED'];
     if (!allowed.includes(action)) return res.status(400).json({ error: 'अमान्य status।' });
+    const requiresAdminVerification = row.requires_admin_verification === true;
+    const isAdmin = ['SUPER_ADMIN', 'ADMIN'].includes(req.session.user.role);
+    if (requiresAdminVerification && ['VERIFIED', 'SENSITIVE_VERIFIED', 'APPROVED'].includes(action) && !isAdmin) {
+      return res.status(403).json({ error: 'इस रिपोर्ट के सत्यापन और अनुमोदन के लिए Admin अनुमति जरूरी है।' });
+    }
+    if (requiresAdminVerification && action === 'VERIFIED' && row.status !== 'PENDING_REVIEW') {
+      return res.status(422).json({ error: 'रिपोर्ट सत्यापन के लिए लंबित समीक्षा में होनी चाहिए।' });
+    }
+    if (requiresAdminVerification && action === 'APPROVED' && row.status !== 'VERIFIED') {
+      return res.status(422).json({ error: 'Admin approval से पहले रिपोर्ट का मानवीय सत्यापन जरूरी है।' });
+    }
+    if (action === 'SENSITIVE_VERIFIED') {
+      if (!requiresAdminVerification || !(row.sensitive_review_required || sensitive.test(`${row.title} ${row.body}`))) {
+        return res.status(422).json({ error: 'यह रिपोर्ट संवेदनशील अतिरिक्त सत्यापन के लिए चिह्नित नहीं है।' });
+      }
+      if (row.status !== 'VERIFIED') return res.status(422).json({ error: 'अतिरिक्त सत्यापन से पहले सामान्य मानवीय सत्यापन जरूरी है।' });
+      const verified = await articles.updateOne({ id: row.id, status: 'VERIFIED' }, { $set: { sensitive_verified: 1, updated_at: now() } });
+      if (!verified.matchedCount) return res.status(409).json({ error: 'रिपोर्ट बदल गई है। Refresh करके पुनः प्रयास करें।' });
+      await addAudit(req, 'article_sensitive_verified', 'article', row.id);
+      return res.json(articleRow(await articles.findOne({ id: row.id })));
+    }
     if (['APPROVED', 'PUBLISHED'].includes(action)) {
       const activeDraft = await aiDrafts.findOne({ article_id: row.id, status: { $in: ['NEEDS_EDITOR_REVIEW', 'APPROVING'] } });
       if (activeDraft) return res.status(422).json({ error: 'AI draft को Admin द्वारा review किए बिना खबर approve/publish नहीं हो सकती।' });
@@ -624,6 +717,9 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, ge
       if (!approvedDraft) return res.status(422).json({ error: 'AI draft के Admin approval के बाद ही खबर प्रकाशित हो सकती है।' });
     }
     if (action === 'APPROVED' && sensitive.test(`${row.title} ${row.body}`) && row.status !== 'VERIFIED') return res.status(422).json({ error: 'संवेदनशील खबर के लिए पहले संपादक द्वारा सत्यापन जरूरी है।' });
+    if (action === 'APPROVED' && requiresAdminVerification && (row.sensitive_review_required || sensitive.test(`${row.title} ${row.body}`)) && !row.sensitive_verified) {
+      return res.status(422).json({ error: 'संवेदनशील रिपोर्ट के लिए अतिरिक्त Admin सत्यापन जरूरी है।' });
+    }
     const changes = { status: action, verified: ['VERIFIED', 'APPROVED', 'PUBLISHED'].includes(action) ? 1 : row.verified, updated_at: now() };
     if (action === 'PUBLISHED') changes.published_at = now();
     await articles.updateOne({ id: row.id }, { $set: changes });
@@ -704,18 +800,18 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, ge
     const url = String(req.body?.url || '').trim().slice(0, 2048);
     const category = String(req.body?.category || 'सहरसा');
     const region = String(req.body?.region || 'Saharsa City');
-    const enabled = req.body?.enabled !== false;
+    const enabled = req.body?.enabled === true;
     if (name.length < 2 || !url || !categories.includes(category) || !rssRegions.includes(region)) return res.status(400).json({ error: 'सोर्स नाम, RSS URL, category और क्षेत्र सही चुनें।' });
     let validationFeed = null;
     try {
       if (enabled) validationFeed = await rssFetcher(url);
       else await validateFeedUrl(url);
-    } catch (error) { return res.status(422).json({ error: safeFeedMessage(error) }); }
+    } catch (error) { return res.status(422).json({ code: feedErrorCode(error), error: safeFeedMessage(error) }); }
     const validatedAt = enabled ? now() : null;
     const id = randomUUID();
     const row = {
       id, name, url, type: 'RSS', category, region, enabled: enabled ? 1 : 0, reliability: 50,
-      last_fetched: validatedAt, last_success: validatedAt, last_error: null, discovered_count: 0,
+      last_fetched: validatedAt, last_success: validatedAt, last_error: null, last_error_code: null, discovered_count: 0,
       last_test_item_count: validationFeed?.items.length || 0, created_at: now()
     };
     try { await sources.insertOne(row); } catch (error) {
@@ -750,13 +846,14 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, ge
     try {
       if (nextEnabled && (req.body?.url !== undefined || !isEnabled(row))) validationFeed = await rssFetcher(nextUrl);
       else if (req.body?.url !== undefined) await validateFeedUrl(nextUrl);
-    } catch (error) { return res.status(422).json({ error: safeFeedMessage(error) }); }
+    } catch (error) { return res.status(422).json({ code: feedErrorCode(error), error: safeFeedMessage(error) }); }
     updates.url = nextUrl;
     updates.enabled = nextEnabled ? 1 : 0;
     if (validationFeed) {
       updates.last_fetched = now();
       updates.last_success = updates.last_fetched;
       updates.last_error = null;
+      updates.last_error_code = null;
       updates.last_test_item_count = validationFeed.items.length;
     }
     updates.updated_at = now();
@@ -777,12 +874,18 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, ge
     const testedAt = now();
     try {
       const feed = await rssFetcher(row.url);
-      await sources.updateOne({ id: row.id }, { $set: { last_fetched: testedAt, last_success: now(), last_error: null, last_test_item_count: feed.items.length } });
+      await sources.updateOne({ id: row.id }, { $set: { last_fetched: testedAt, last_success: now(), last_error: null, last_error_code: null, last_test_item_count: feed.items.length } });
       res.json({ ok: true, itemCount: feed.items.length, testedAt, finalHost: new URL(feed.finalUrl).hostname });
     } catch (error) {
       const message = safeFeedMessage(error);
-      await sources.updateOne({ id: row.id }, { $set: { last_fetched: testedAt, last_error: message } });
-      res.status(502).json({ ok: false, itemCount: 0, testedAt, error: message });
+      const errorCode = feedErrorCode(error);
+      await sources.updateOne({ id: row.id }, {
+        $set: {
+          last_fetched: testedAt, last_error: message, last_error_code: errorCode,
+          ...(sourceStatus({ ...row, last_error: message, last_error_code: errorCode }) === 'BLOCKED' ? { enabled: 0 } : {})
+        }
+      });
+      res.status(502).json({ ok: false, itemCount: 0, testedAt, code: errorCode, error: message });
     }
   });
   app.get('/api/audit', requireRole('SUPER_ADMIN', 'ADMIN'), async (req, res) => {
@@ -829,7 +932,7 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, ge
     res.json({
       enabled: setting?.enabled !== false, schedulerReady: Boolean(env.AUTOMATION_TOKEN),
       interval: 'Hourly GitHub Actions schedule', lastRunAt: jobs[0]?.finished_at || jobs[0]?.started_at || null,
-      jobs: jobs.map(job => ({ id: job.id, state: job.state, added: job.added, duplicates: job.duplicates, errors: job.errors, createdAt: job.created_at, startedAt: job.started_at, finishedAt: job.finished_at }))
+      jobs: jobs.map(job => ({ id: job.id, state: job.state, added: job.added, duplicates: job.duplicates, sourceCount: job.source_count || 0, processedSources: job.processed_sources || 0, reason: job.skip_reason || null, errors: job.errors, createdAt: job.created_at, startedAt: job.started_at, finishedAt: job.finished_at }))
     });
   });
   app.patch('/api/automation/control', requireRole('SUPER_ADMIN'), async (req, res) => {
@@ -839,15 +942,34 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, ge
     res.json({ enabled: req.body.enabled });
   });
 
-  app.get('/api/public/articles', async (_req, res) => {
-    const limit = Math.min(50, Math.max(1, Number(_req.query.limit) || 20));
-    const rows = await articles.find({ status: 'PUBLISHED' }).sort({ published_at: -1 }).limit(limit).toArray();
-    res.json(rows.map(articleRow));
+  app.get('/api/public/articles', async (req, res) => {
+    const paginationRequested = req.query.page !== undefined;
+    const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
+    const filter = { status: 'PUBLISHED' };
+    const category = String(req.query.category || '').trim().slice(0, 80);
+    const query = String(req.query.q || '').trim().slice(0, 100);
+    if (category) filter.category = category;
+    if (query) {
+      const search = new RegExp(escapedSearchPattern(query), 'i');
+      filter.$or = [{ title: search }, { summary: search }, { body: search }, { category: search }];
+    }
+
+    if (!paginationRequested && !category && !query) {
+      const rows = await articles.find(filter).sort({ published_at: -1 }).limit(limit).toArray();
+      return res.json(rows.map(publicArticleRow));
+    }
+
+    const requestedPage = Math.max(1, Math.min(1_000_000, Number(req.query.page) || 1));
+    const total = await articles.countDocuments(filter);
+    const totalPages = Math.ceil(total / limit);
+    const page = totalPages ? Math.min(requestedPage, totalPages) : 1;
+    const rows = await articles.find(filter).sort({ published_at: -1 }).skip((page - 1) * limit).limit(limit).toArray();
+    res.json({ items: rows.map(publicArticleRow), page, limit, total, totalPages });
   });
   app.get('/article/:slug', async (req, res) => {
     const row = await articles.findOne({ slug: req.params.slug, status: 'PUBLISHED' });
     if (!row) return res.status(404).sendFile('not-found.html', { root: path.join(root, 'public') });
-    const article = articleRow(row);
+    const article = publicArticleRow(row);
     const description = article.seoDescription || article.summary || article.body.slice(0, 155);
     const origin = env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
     const url = `${origin}/article/${encodeURIComponent(article.slug)}`;

@@ -6,9 +6,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const MAX_FEED_BYTES = 2 * 1024 * 1024;
 const MAX_ITEMS = 50;
+const ROBOTS_CACHE_TTL_MS = 5 * 60 * 1000;
+const ROBOTS_PRODUCT_TOKEN = 'SaharsaNews-RSS';
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const TRACKING_PARAMS = /^(utm_.+|fbclid|gclid|mc_cid|mc_eid)$/i;
 const SECRET_PARAM = /^(?:k|key|api[_-]?key|access[_-]?key|token|access[_-]?token|refresh[_-]?token|secret|client[_-]?secret|password|passwd|auth|authorization|signature|sig|credential|session(?:id)?|sid|jwt|bearer)$/i;
+const robotsCache = new Map();
 
 export class RssFeedError extends Error {
   constructor(code, safeMessage) {
@@ -278,10 +281,95 @@ function requestPinned(url, addresses, { timeoutMs = 8000 } = {}) {
   });
 }
 
+function parseRobotsRules(content) {
+  const groups = [];
+  let agents = [];
+  let rules = [];
+  const commit = () => {
+    if (agents.length) groups.push({ agents, rules });
+    agents = [];
+    rules = [];
+  };
+  for (const rawLine of String(content || '').split(/\r?\n/)) {
+    const line = rawLine.replace(/#.*/, '').trim();
+    const separator = line.indexOf(':');
+    if (!line || separator < 0) continue;
+    const directive = line.slice(0, separator).trim().toLowerCase();
+    const value = line.slice(separator + 1).trim();
+    if (directive === 'user-agent') {
+      if (rules.length) commit();
+      if (value) agents.push(value.toLowerCase());
+    } else if (['allow', 'disallow'].includes(directive) && agents.length && value) {
+      rules.push({ allow: directive === 'allow', pattern: value });
+    }
+  }
+  commit();
+
+  const product = ROBOTS_PRODUCT_TOKEN.toLowerCase();
+  const matching = groups.filter(group => group.agents.some(agent => agent === '*' || product.includes(agent)));
+  const specific = matching.filter(group => group.agents.some(agent => agent !== '*'));
+  return (specific.length ? specific : matching).flatMap(group => group.rules);
+}
+
+function robotsRuleMatches(pattern, resource) {
+  const anchored = pattern.endsWith('$');
+  const source = anchored ? pattern.slice(0, -1) : pattern;
+  const expression = `^${source.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}${anchored ? '$' : ''}`;
+  return new RegExp(expression).test(resource);
+}
+
+function robotsAllows(rules, resource) {
+  const matching = rules
+    .filter(rule => robotsRuleMatches(rule.pattern, resource))
+    .map(rule => ({ ...rule, specificity: rule.pattern.replace(/[＊*]/g, '').replace(/\$$/, '').length }))
+    .sort((left, right) => right.specificity - left.specificity || Number(right.allow) - Number(left.allow));
+  return !matching.length || matching[0].allow;
+}
+
+async function robotsRulesFor(url, options) {
+  const cacheable = !options.requestImpl && !options.lookup;
+  const cached = cacheable ? robotsCache.get(url.origin) : null;
+  if (cached && cached.expiresAt > Date.now()) return cached.rules;
+
+  const robotsUrl = new URL('/robots.txt', url.origin);
+  const { url: safeUrl, addresses } = await validateFeedUrl(robotsUrl.toString(), options);
+  const response = await (options.requestImpl || requestPinned)(safeUrl, addresses, {
+    ...options,
+    timeoutMs: options.robotsTimeoutMs ?? 5000
+  });
+  let rules;
+  if (response.status === 404 || response.status === 410) {
+    rules = [];
+  } else if (response.status === 401 || response.status === 403) {
+    throw new RssFeedError('ACCESS_RESTRICTED', 'Publisher restricts access to its robots policy.');
+  } else if (response.status < 200 || response.status >= 300) {
+    throw new RssFeedError('ROBOTS_UNAVAILABLE', 'Publisher robots.txt could not be verified; the feed was not fetched.');
+  } else {
+    rules = parseRobotsRules(response.body);
+  }
+  if (cacheable) {
+    const expiresAt = Date.now() + ROBOTS_CACHE_TTL_MS;
+    for (const [origin, entry] of robotsCache) {
+      if (entry.expiresAt <= Date.now()) robotsCache.delete(origin);
+    }
+    robotsCache.set(url.origin, { rules, expiresAt });
+  }
+  return rules;
+}
+
+async function assertRobotsAllowed(url, options) {
+  const rules = await robotsRulesFor(url, options);
+  const resource = `${url.pathname}${url.search}`;
+  if (!robotsAllows(rules, resource)) {
+    throw new RssFeedError('ROBOTS_DENIED', 'Publisher robots.txt disallows this feed URL.');
+  }
+}
+
 async function fetchWithRedirects(value, options) {
   let current = value;
   for (let redirect = 0; redirect <= 3; redirect++) {
     const { url, addresses } = await validateFeedUrl(current, options);
+    await assertRobotsAllowed(url, options);
     const response = await (options.requestImpl || requestPinned)(url, addresses, options);
     if (!REDIRECT_STATUSES.has(response.status)) return { response, finalUrl: url.toString() };
     if (!response.location || redirect === 3) throw new RssFeedError('REDIRECT_LIMIT', 'Feed redirect limit exceeded.');
@@ -291,7 +379,12 @@ async function fetchWithRedirects(value, options) {
 }
 
 function safeFetchError(error) {
-  if (error instanceof RssFeedError) return error;
+  if (error instanceof RssFeedError) {
+    if (['HTTP_401', 'HTTP_403'].includes(error.code)) {
+      return new RssFeedError('ACCESS_RESTRICTED', `Publisher restricted feed access (HTTP ${error.code.slice(5)}).`);
+    }
+    return error;
+  }
   if (error?.code === 'ETIMEDOUT' || error?.code === 'ECONNABORTED') return new RssFeedError('TIMEOUT', 'Feed request timed out.');
   if (typeof error?.code === 'string' && /^HTTP_[45]\d\d$/.test(error.code)) return new RssFeedError(error.code, `Feed server returned HTTP ${error.code.slice(5)}.`);
   return new RssFeedError('FETCH_FAILED', 'Feed could not be fetched.');
@@ -307,7 +400,7 @@ export async function fetchRssFeed(value, options = {}) {
       return { ...parseRssFeed(response.body), finalUrl };
     } catch (error) {
       lastError = safeFetchError(error);
-      const retryable = !['UNSAFE_URL', 'INVALID_URL', 'INVALID_FEED', 'FEED_TOO_LARGE', 'REDIRECT_LIMIT'].includes(lastError.code) && !/^HTTP_4\d\d$/.test(lastError.code);
+      const retryable = !['UNSAFE_URL', 'INVALID_URL', 'INVALID_FEED', 'FEED_TOO_LARGE', 'REDIRECT_LIMIT', 'ROBOTS_DENIED', 'ROBOTS_UNAVAILABLE', 'ACCESS_RESTRICTED'].includes(lastError.code) && !/^HTTP_4\d\d$/.test(lastError.code);
       if (attempt >= retryLimit || !retryable) throw lastError;
       await delay(200 * (attempt + 1));
     }

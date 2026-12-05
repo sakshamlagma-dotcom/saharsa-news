@@ -57,9 +57,10 @@ assert.equal(JSON.stringify(lifecycleLogs).includes('not-for-logs'), false);
 assert.equal(lifecycleLogs.some(line => line.includes('startup_failed') || line.includes('POST_LISTEN_INITIALIZATION_FAILED')), false);
 
 const db = new MemoryDatabase();
+const recentFeedDate = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 const testFeedItems = [
-  { title: 'सहरसा में विद्यालय कार्यक्रम की शुरुआत', body: 'स्रोत के RSS सारांश में जिले के विद्यालयों के कार्यक्रम का विवरण दिया गया है।', link: 'https://news.example.test/saharsa-school', publishedAt: '2026-11-26T09:00:00.000Z' },
-  { title: 'सहरसा शहर में सड़क दुर्घटना की नई पुष्टि', body: 'स्रोत ने सड़क दुर्घटना और स्थानीय प्रशासन की प्रतिक्रिया का संक्षिप्त विवरण दिया है।', link: 'https://news.example.test/saharsa-accident', publishedAt: '2026-11-26T10:00:00.000Z' }
+  { title: 'सहरसा में विद्यालय कार्यक्रम की शुरुआत', body: 'स्रोत के RSS सारांश में जिले के विद्यालयों के कार्यक्रम का विवरण दिया गया है।', link: 'https://news.example.test/saharsa-school', publishedAt: recentFeedDate },
+  { title: 'सहरसा शहर में सड़क दुर्घटना की नई पुष्टि', body: 'स्रोत ने सड़क दुर्घटना और स्थानीय प्रशासन की प्रतिक्रिया का संक्षिप्त विवरण दिया है।', link: 'https://news.example.test/saharsa-accident', publishedAt: recentFeedDate }
 ];
 const rssFetcher = async url => {
   if (url.includes('invalid-feed.example.test')) throw new RssFeedError('INVALID_FEED', 'Response is not an RSS or Atom feed.');
@@ -85,13 +86,14 @@ const accidentGeminiDraft = {
   location: 'Unknown',
   needsVerification: ['घटना का विवरण और तारीख मूल स्रोत से सत्यापित करें।']
 };
-let geminiMock = async (_url, options) => {
+const successfulGeminiMock = async (_url, options) => {
   const prompt = JSON.parse(options.body).contents[0].parts[0].text;
   const result = prompt.includes('दुर्घटना') ? accidentGeminiDraft : generatedGeminiDraft;
   return new Response(JSON.stringify({
     candidates: [{ content: { parts: [{ text: JSON.stringify(result) }] } }]
   }), { status: 200, headers: { 'content-type': 'application/json' } });
 };
+let geminiMock = successfulGeminiMock;
 const geminiCalls = [];
 const geminiFetcher = async (url, options) => {
   geminiCalls.push({ url, options });
@@ -151,10 +153,16 @@ try {
   assert.equal(mediaSignature.signature, createHash('sha1').update(`folder=saharsa-news&timestamp=${mediaSignature.timestamp}${cloudinaryTestSecret}`).digest('hex'));
   assert.equal(JSON.stringify(mediaSignature).includes(cloudinaryTestSecret), false, 'Cloudinary upload signatures do not expose the API secret');
 
-  const created = await request('/api/articles', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'सहरसा में स्कूलों की नई पहल', body: 'सहरसा जिले के स्कूलों में आज एक नई शैक्षणिक पहल शुरू की गई है। अधिकारियों ने कार्यक्रम की जानकारी साझा की।', category: 'शिक्षा', location: 'Saharsa City', featuredImage: 'https://images.example.test/manual.jpg', imageCaption: 'विद्यालय कार्यक्रम की तस्वीर', imageAlt: 'विद्यालय में छात्र कार्यक्रम में भाग लेते हुए', isFeatured: true, isBreaking: true, isTrending: true }) });
+  const created = await request('/api/articles', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'सहरसा में स्कूलों की नई पहल', body: 'सहरसा जिले के स्कूलों में आज एक नई शैक्षणिक पहल शुरू की गई है। अधिकारियों ने कार्यक्रम की जानकारी साझा की।', category: 'शिक्षा', location: 'Saharsa City', sourceName: 'जिला संवाददाता', sourceUrl: 'https://source.example.test/original-report', featuredImage: 'https://images.example.test/manual.jpg', imageCaption: 'विद्यालय कार्यक्रम की तस्वीर', imageAlt: 'विद्यालय में छात्र कार्यक्रम में भाग लेते हुए', isFeatured: true, isBreaking: true, isTrending: true }) });
   assert.equal(created.status, 201);
   const article = await created.json();
-  assert.equal(article.status, 'NEW');
+  assert.equal(article.status, 'PENDING_REVIEW');
+  assert.equal(article.requiresAdminVerification, true, 'manual submissions require explicit Admin verification');
+  assert.equal(article.submissionType, 'manual');
+  assert.equal(article.category, 'शिक्षा');
+  assert.equal(article.location, 'Saharsa Sadar');
+  assert.equal(article.sourceName, 'जिला संवाददाता');
+  assert.equal(article.sourceUrl, 'https://source.example.test/original-report');
   assert.equal(article.featuredImage, 'https://images.example.test/manual.jpg');
   assert.equal(article.imageCaption, 'विद्यालय कार्यक्रम की तस्वीर');
   assert.equal(article.imageAlt, 'विद्यालय में छात्र कार्यक्रम में भाग लेते हुए');
@@ -163,13 +171,26 @@ try {
   assert.equal(article.isTrending, true);
   const invalidImage = await request('/api/articles', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'सहरसा में स्कूलों की दूसरी पहल', body: 'सहरसा जिले के स्कूलों में कार्यक्रम का सत्यापित विवरण साझा किया गया है।', category: 'शिक्षा', location: 'Saharsa City', featuredImage: 'javascript:alert(1)' }) });
   assert.equal(invalidImage.status, 400, 'unsafe image URLs are rejected');
+  const credentialSourceLink = await request('/api/articles', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'सहरसा में स्कूलों की तीसरी पहल', body: 'स्रोत लिंक में credential-जैसा query parameter है, इसलिए इसे संग्रहित नहीं किया जाना चाहिए।', sourceName: 'स्थानीय रिपोर्टर', sourceUrl: 'https://source.example.test/story?token=fixture-only' })
+  });
+  assert.equal(credentialSourceLink.status, 400, 'credential-bearing source URLs are rejected instead of being published');
 
   const sensitive = await request('/api/articles', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'सहरसा में दुर्घटना की खबर', body: 'स्थानीय रिपोर्ट में दुर्घटना में लोगों के घायल होने की बात कही गई है। पुष्टि जारी है।', category: 'अपराध', location: 'Saharsa City' }) });
   assert.equal(sensitive.status, 201);
   const sensitiveArticle = await sensitive.json();
-  assert.equal(sensitiveArticle.status, 'NEEDS_VERIFICATION');
+  assert.equal(sensitiveArticle.status, 'PENDING_REVIEW');
+  assert.equal(sensitiveArticle.sensitiveReviewRequired, true, 'sensitive submissions receive the additional verification flag');
   const blocked = await request(`/api/articles/${sensitiveArticle.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'APPROVED' }) });
   assert.equal(blocked.status, 422);
+  assert.equal((await request(`/api/articles/${sensitiveArticle.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'VERIFIED' }) })).status, 200);
+  assert.equal((await request(`/api/articles/${sensitiveArticle.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'APPROVED' }) })).status, 422, 'sensitive manual stories require an additional explicit Admin verification');
+  const sensitiveVerified = await request(`/api/articles/${sensitiveArticle.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'SENSITIVE_VERIFIED' }) });
+  assert.equal(sensitiveVerified.status, 200);
+  assert.equal((await sensitiveVerified.json()).sensitiveVerified, true);
+  const directPublish = await request(`/api/articles/${article.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'PUBLISHED' }) });
+  assert.equal(directPublish.status, 422, 'manual stories cannot skip verification and approval');
 
   const verified = await request(`/api/articles/${article.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'VERIFIED' }) });
   assert.equal(verified.status, 200);
@@ -184,6 +205,17 @@ try {
   assert.equal(publicArticles[0].isBreaking, true);
   assert.equal(publicArticles[0].isFeatured, true);
   assert.equal(publicArticles[0].isTrending, true);
+  assert.equal(publicArticles[0].submissionType, undefined, 'public articles do not expose newsroom review metadata');
+  const publicPageResponse = await fetch(base + '/api/public/articles?page=1&limit=1&category=%E0%A4%B6%E0%A4%BF%E0%A4%95%E0%A5%8D%E0%A4%B7%E0%A4%BE&q=%E0%A4%A8%E0%A4%88');
+  const publicPage = await publicPageResponse.json();
+  assert.equal(publicPage.items.length, 1);
+  assert.equal(publicPage.total, 1);
+  assert.equal(publicPage.totalPages, 1);
+  assert.equal(publicPage.items[0].id, article.id, 'public pagination filters published articles by category and search text');
+  const clampedPublicPage = await fetch(base + '/api/public/articles?page=99&limit=1&category=%E0%A4%B6%E0%A4%BF%E0%A4%95%E0%A5%8D%E0%A4%B7%E0%A4%BE');
+  assert.equal((await clampedPublicPage.json()).page, 1, 'out-of-range public page requests clamp to the last available page');
+  const invalidRegexSearch = await fetch(base + '/api/public/articles?page=1&q=%5B');
+  assert.equal((await invalidRegexSearch.json()).total, 0, 'public search treats regular-expression syntax as literal text');
   const bulkCandidateResponse = await request('/api/articles', {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ title: 'सहरसा के विद्यालय में सामुदायिक कार्यक्रम', body: 'विद्यालय में आयोजित कार्यक्रम का सत्यापित विवरण स्रोत से प्राप्त किया गया है।', category: 'शिक्षा', location: 'Saharsa Sadar' })
@@ -200,7 +232,8 @@ try {
   assert.equal(bulkPublishResult.successCount, 1, 'bulk publishing publishes only approved and verified articles');
   assert.equal(bulkPublishResult.failedCount, 1, 'duplicate ids are deduplicated and unverified stories are rejected');
   assert.equal((await db.collection('render_articles').findOne({ id: bulkCandidate.id })).status, 'PUBLISHED');
-  assert.equal((await db.collection('render_articles').findOne({ id: sensitiveArticle.id })).status, 'NEEDS_VERIFICATION', 'bulk publish cannot bypass sensitive human verification');
+  assert.equal((await db.collection('render_articles').findOne({ id: sensitiveArticle.id })).status, 'VERIFIED', 'bulk publish cannot bypass the additional sensitive review or approval');
+  assert.equal((await db.collection('render_articles').findOne({ id: sensitiveArticle.id })).sensitive_verified, 1);
   const duplicateBulkPublish = await request('/api/articles/bulk', {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ action: 'PUBLISHED', ids: [bulkCandidate.id] })
@@ -226,6 +259,8 @@ try {
   assert.equal((await list.json()).total, 3);
   const edit = await request(`/api/articles/${article.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ summary: 'संपादित सारांश', featuredImage: 'https://images.example.test/edited.jpg', imageCaption: 'नई तस्वीर', imageAlt: 'कार्यक्रम का दृश्य', isFeatured: false, isBreaking: false, isTrending: false }) });
   const editedArticle = await edit.json();
+  assert.equal(editedArticle.status, 'PENDING_REVIEW', 'editing a published manual article withdraws it for Admin re-review');
+  assert.equal(editedArticle.publishedAt, null);
   assert.equal(editedArticle.summary, 'संपादित सारांश');
   assert.equal(editedArticle.featuredImage, 'https://images.example.test/edited.jpg');
   assert.equal(editedArticle.imageCaption, 'नई तस्वीर');
@@ -240,12 +275,37 @@ try {
   const source = await sources.json();
   assert.equal(source.category, 'शिक्षा');
   assert.equal(source.region, 'Saharsa City');
+  assert.equal(source.status, 'ACTIVE');
   assert.ok(source.lastSuccess, 'an active feed is fetched successfully before it is saved');
   const invalidSource = await request('/api/sources', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Invalid Feed', url: 'https://invalid-feed.example.test/rss.xml', category: 'शिक्षा', region: 'Saharsa City', enabled: true }) });
   assert.equal(invalidSource.status, 422, 'an invalid feed cannot be saved as active');
   const sourceListAfterInvalid = await request('/api/sources').then(response => response.json());
   assert.equal(sourceListAfterInvalid.some(item => item.name === 'Invalid Feed'), false);
   assert.equal((await request('/api/sources')).status, 200);
+  const disabledSourceResponse = await request('/api/sources', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'Unverified fixture', url: 'https://93.184.216.34/unverified.xml', category: 'शिक्षा', region: 'Saharsa City' })
+  });
+  assert.equal(disabledSourceResponse.status, 201);
+  const disabledSource = await disabledSourceResponse.json();
+  assert.equal(disabledSource.status, 'DISABLED', 'new sources default to disabled until explicitly verified and enabled');
+  assert.equal(disabledSource.lastSuccess, null, 'a disabled source is not falsely marked as fetched');
+  await db.collection('render_news_sources').insertOne({
+    id: 'fixture-failed-source', name: 'Failed fixture', url: 'https://failed.example.test/feed.xml', type: 'RSS',
+    category: 'शिक्षा', region: 'Saharsa City', enabled: 1, last_success: new Date().toISOString(),
+    last_error: 'Response is not an RSS or Atom feed.', last_error_code: 'INVALID_FEED', created_at: new Date().toISOString()
+  });
+  await db.collection('render_news_sources').insertOne({
+    id: 'fixture-blocked-source', name: 'Blocked fixture', url: 'https://blocked.example.test/feed.xml', type: 'RSS',
+    category: 'शिक्षा', region: 'Saharsa City', enabled: 0, last_error: 'Publisher robots.txt disallows this feed URL.',
+    last_error_code: 'ROBOTS_DENIED', created_at: new Date().toISOString()
+  });
+  const sourceStatuses = await request('/api/sources').then(response => response.json());
+  assert.equal(sourceStatuses.find(item => item.id === 'fixture-failed-source').status, 'FAILED', 'invalid feed responses are reported as failed, not blocked');
+  assert.equal(sourceStatuses.find(item => item.id === 'fixture-failed-source').lastErrorCode, 'INVALID_FEED');
+  assert.equal(sourceStatuses.find(item => item.id === 'fixture-blocked-source').status, 'BLOCKED', 'publisher restrictions are surfaced as blocked');
+  assert.equal(sourceStatuses.find(item => item.id === 'fixture-blocked-source').lastErrorCode, 'ROBOTS_DENIED');
+  await db.collection('render_news_sources').updateOne({ id: 'fixture-failed-source' }, { $set: { enabled: 0 } });
   const sourceUpdate = await request(`/api/sources/${source.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled: false }) });
   assert.equal((await sourceUpdate.json()).enabled, false);
   const sourceReenabled = await request(`/api/sources/${source.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled: true }) });
@@ -259,7 +319,7 @@ try {
   assert.equal(discovered.added, 2);
   const inboxResponse = await request('/api/articles');
   const inbox = await inboxResponse.json();
-  const rssStories = inbox.items.filter(item => item.status === 'PENDING_REVIEW');
+  const rssStories = inbox.items.filter(item => item.status === 'PENDING_REVIEW' && item.sourceName === 'Test RSS');
   assert.equal(rssStories.length, 2);
   assert.ok(rssStories[0].sourceUrl);
   assert.equal(rssStories[0].sourceName, 'Test RSS');
@@ -402,6 +462,12 @@ try {
   assert.equal(badAutomationAuth.status, 401);
   const automationRun = await fetch(`${base}/api/automation/discover`, { method: 'POST', headers: { authorization: 'Bearer integration-test-automation-token', 'content-type': 'application/json' }, body: '{}' });
   assert.equal(automationRun.status, 200);
+  const automationResult = await automationRun.json();
+  assert.equal(automationResult.sourceCount, 1);
+  assert.equal(automationResult.processedSources, 1);
+  const automationStatusWithCounts = await request('/api/automation/status').then(response => response.json());
+  assert.equal(automationStatusWithCounts.jobs[0].sourceCount, 1);
+  assert.equal(automationStatusWithCounts.jobs[0].processedSources, 1);
   const paused = await request('/api/automation/control', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled: false }) });
   assert.equal((await paused.json()).enabled, false);
   const pausedRun = await fetch(`${base}/api/automation/discover`, { method: 'POST', headers: { authorization: 'Bearer integration-test-automation-token', 'content-type': 'application/json' }, body: '{}' });
@@ -435,7 +501,68 @@ try {
   assert.equal((await request('/api/ingest', { method: 'POST' })).status, 403, 'manual RSS ingestion requires SUPER_ADMIN');
   assert.equal((await request('/api/automation/status')).status, 403, 'automation controls require SUPER_ADMIN');
   assert.equal((await request('/api/articles')).status, 200, 'existing newsroom article access remains available to editors');
-  console.log('Integration flow passed: API auth/roles, RSS source CRUD and validation, hourly automation control, Mongo-backed newsroom, approval safety, publishing, public news and sitemap.');
+  await db.collection('render_users').insertOne({ id: 'reporter-user', email: 'reporter@example.test', role: 'REPORTER', password_hash: await bcrypt.hash('reporter-test-password-123', 4), created_at: new Date().toISOString() });
+  const reporterLogin = await request('/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'reporter@example.test', password: 'reporter-test-password-123' }) });
+  assert.equal(reporterLogin.status, 200);
+  assert.equal((await reporterLogin.json()).user.role, 'REPORTER');
+  assert.equal((await request('/api/media/sign', { method: 'POST' })).status, 200, 'authorized reporters can upload a submission image');
+  const reporterSubmission = await request('/api/articles', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      title: 'पतरघट में सामुदायिक स्वास्थ्य शिविर',
+      body: 'स्थानीय संवाददाता के अनुसार पतरघट में सामुदायिक स्वास्थ्य शिविर आयोजित हुआ। आयोजकों से प्रतिभागियों की संख्या की पुष्टि जारी है।',
+      category: 'स्वास्थ्य', location: 'Paterghat', sourceName: 'स्थानीय संवाददाता',
+      sourceUrl: 'https://source.example.test/health-camp', featuredImage: 'https://images.example.test/health-camp.jpg'
+    })
+  });
+  assert.equal(reporterSubmission.status, 201);
+  const reporterArticle = await reporterSubmission.json();
+  assert.equal(reporterArticle.status, 'PENDING_REVIEW');
+  assert.equal(reporterArticle.sourceUrl, 'https://source.example.test/health-camp');
+  assert.equal(reporterArticle.featuredImage, 'https://images.example.test/health-camp.jpg');
+  assert.equal((await request(`/api/articles/${reporterArticle.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'VERIFIED' }) })).status, 403, 'reporters cannot verify their own submission');
+  assert.equal((await fetch(base + '/api/public/articles').then(response => response.json())).some(item => item.id === reporterArticle.id), false, 'pending submissions are never public');
+  assert.equal((await request('/api/auth/logout', { method: 'POST' })).status, 204);
+  const adminLogin = await request('/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'admin@example.test', password: 'strong-test-password-123' }) });
+  assert.equal(adminLogin.status, 200);
+  geminiMock = successfulGeminiMock;
+  const manualAiDraftResponse = await request(`/api/ai/draft/${reporterArticle.id}`, { method: 'POST' });
+  assert.equal(manualAiDraftResponse.status, 201, 'Gemini can assist with reporter submissions');
+  const manualAiDraft = await manualAiDraftResponse.json();
+  const manualAiApproval = await request(`/api/ai/drafts/${manualAiDraft.id}/status`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'APPROVED' })
+  });
+  assert.equal(manualAiApproval.status, 200);
+  const manuallyEditedStory = (await manualAiApproval.json()).article;
+  assert.equal(manuallyEditedStory.status, 'PENDING_REVIEW', 'approving Gemini edits does not approve or publish a manual submission');
+  assert.equal(manuallyEditedStory.verified, false, 'AI-assisted edits invalidate prior verification');
+  assert.equal(manuallyEditedStory.sourceName, 'स्थानीय संवाददाता');
+  assert.equal(manuallyEditedStory.sourceUrl, 'https://source.example.test/health-camp');
+  const manualEdit = await request(`/api/articles/${reporterArticle.id}`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      title: 'पतरघट में स्वास्थ्य शिविर के दौरान दुर्घटना',
+      body: 'पतरघट में स्वास्थ्य शिविर के दौरान हुई दुर्घटना की जानकारी प्रशासन से सत्यापित की जानी बाकी है।'
+    })
+  });
+  assert.equal(manualEdit.status, 200);
+  const revisedReport = await manualEdit.json();
+  assert.equal(revisedReport.status, 'PENDING_REVIEW', 'editing a manual report invalidates its prior verification');
+  assert.equal(revisedReport.verified, false);
+  assert.equal(revisedReport.sensitiveReviewRequired, true, 'edited sensitive claims trigger the additional review gate');
+  assert.equal((await request(`/api/articles/${reporterArticle.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'VERIFIED' }) })).status, 200);
+  assert.equal((await request(`/api/articles/${reporterArticle.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'APPROVED' }) })).status, 422, 'sensitive manual reports require extra verification after the standard verification');
+  assert.equal((await request(`/api/articles/${reporterArticle.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'SENSITIVE_VERIFIED' }) })).status, 200);
+  assert.equal((await request(`/api/articles/${reporterArticle.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'APPROVED' }) })).status, 200);
+  assert.equal((await fetch(base + '/api/public/articles').then(response => response.json())).some(item => item.id === reporterArticle.id), false, 'Admin approval alone does not publish a story');
+  assert.equal((await request(`/api/articles/${reporterArticle.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'PUBLISHED' }) })).status, 200);
+  const publishedReport = await fetch(base + '/api/public/articles').then(response => response.json());
+  const publicReport = publishedReport.find(item => item.id === reporterArticle.id);
+  assert.ok(publicReport, 'Admin-verified and approved manual reports become public only after publish');
+  assert.equal(publicReport.sourceName, 'स्थानीय संवाददाता', 'published stories retain source attribution');
+  assert.equal(publicReport.sourceUrl, 'https://source.example.test/health-camp', 'published stories retain the original source link');
+  assert.equal(publicReport.requiresAdminVerification, undefined);
+  console.log('Integration flow passed: API auth/roles, reporter submissions, Admin verification and approval, RSS source CRUD, automation, newsroom, public news and sitemap.');
 } finally {
   await new Promise(resolve => server.close(resolve));
   await delay(20);
