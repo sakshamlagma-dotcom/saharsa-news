@@ -4,6 +4,19 @@ All API paths are proxied from Pages to `saharsa-news-api`. JSON endpoints requi
 
 The current production website uses the separate Render/Express API. Both backends implement the AI-draft review flow independently: Render stores newsroom records in `render_*` collections and AI drafts in `render_ai_drafts`; the Worker stores its own records in unprefixed collections, including `ai_drafts`. These stores are not synchronized or merged.
 
+## Render/Express production newsroom
+
+The Render API is the production newsroom backend. Its manual submission workflow is separate from the Worker API documented below:
+
+- `POST /api/articles` — authenticated `SUPER_ADMIN`, `ADMIN`, `EDITOR`, or `REPORTER`. Accepts `title`, `body`, `category`, `location`, `sourceName`, optional `sourceUrl`, and optional `featuredImage`. Submissions are always saved as `PENDING_REVIEW`; source attribution and links are retained.
+- A `SUPER_ADMIN` or `ADMIN` must move a manual submission through `VERIFIED` and then `APPROVED`. Only approved stories can be published. Sensitive-topic submissions require a separate `SENSITIVE_VERIFIED` Admin action after `VERIFIED` and before approval; no submission is published automatically.
+- Editing any manual submission, including a published one, withdraws it to `PENDING_REVIEW`, clears verification, and requires Admin review before it is public again.
+- Existing Gemini drafting and editing remain available to editors and Admins. Approving an AI draft for a manual submission applies the draft but returns the article to `PENDING_REVIEW` with verification cleared; the source attribution remains intact.
+- `POST /api/media/sign` — the same newsroom roles, including `REPORTER`, can request an upload signature when Cloudinary is configured. A public image URL can be supplied instead.
+- RSS sources default to disabled. A source must pass feed validation before an administrator enables it. Publisher `robots.txt` rules are checked before feed requests; disallowed or access-restricted sources are reported as `BLOCKED` and disabled. Invalid XML is reported as `FAILED` with `INVALID_FEED`, not as a publisher block.
+
+The existing setup creates only the first SUPER_ADMIN; reporter/admin account invitation and role management are not available in the dashboard. Accounts must already be authorized in the Render newsroom to use these roles. These changes require no new environment variables or database migration.
+
 Public Pages routes: `GET /`, `GET /article/:slug` (server-rendered NewsArticle schema), `GET /api/public/articles`, `GET /feed.xml`, `GET /sitemap.xml`, `GET /news-sitemap.xml`, and `GET /robots.txt`. Only `PUBLISHED` articles are exposed.
 
 ## Health and setup

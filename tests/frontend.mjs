@@ -37,13 +37,15 @@ const document = {
   addEventListener(type, listener) { documentListeners.set(type, listener); }
 };
 let fetchCount = 0;
+const fetchUrls = [];
 const context = {
   document,
   location: { search: '', href: 'https://saharsanews.online/' },
-  fetch: async () => {
+  fetch: async url => {
     fetchCount++;
+    fetchUrls.push(url);
     if (fetchCount === 1) throw new TypeError('network unavailable');
-    return { ok: true, status: 200, json: async () => [] };
+    return { ok: true, status: 200, json: async () => ({ items: [{ id: 'one', title: 'सहरसा विद्यालय समाचार', slug: 'saharsa-school', summary: 'विद्यालय समाचार', category: 'शिक्षा', location: 'Saharsa Sadar', status: 'PUBLISHED', publishedAt: '2026-01-03T00:00:00.000Z' }], page: 1, limit: 13, total: 26, totalPages: 2 }) };
   },
   console: { error() {} },
   setImmediate,
@@ -62,10 +64,31 @@ const retry = new FakeElement('retry-stories');
 stories.listeners.get('click')[0]({ target: retry });
 await new Promise(resolve => setImmediate(resolve));
 assert.equal(fetchCount, 2, 'retry fetches the public API again');
-assert.match(stories.innerHTML, /अभी कोई प्रकाशित खबर उपलब्ध नहीं है।/, 'an empty successful API response is not shown as a loading error');
+assert.match(fetchUrls[1], /page=1&limit=13/, 'the homepage requests a bounded first page');
+assert.match(stories.innerHTML, /इस सूची में कोई अन्य खबर उपलब्ध नहीं है।/, 'a paginated result renders as a successful response');
+assert.equal(getElement('#pagination').hidden, false, 'multiple pages expose navigation controls');
+assert.equal(getElement('#next-page').disabled, false);
+getElement('#next-page').listeners.get('click')[0]();
+assert.match(context.location.href, /page=2#latest/, 'next-page navigation preserves the requested page');
+context.fetch = async () => ({
+  ok: true, status: 200,
+  json: async () => ({ items: [], page: 1, limit: 13, total: 0, totalPages: 0 })
+});
+stories.listeners.get('click')[0]({ target: new FakeElement('retry-stories') });
+await new Promise(resolve => setImmediate(resolve));
+assert.match(stories.innerHTML, /class="empty news-empty-state" role="status"/, 'an empty public API response renders a dedicated accessible empty state');
+assert.match(stories.innerHTML, /अभी कोई प्रकाशित खबर उपलब्ध नहीं है/, 'the empty state does not fabricate news');
+assert.match(stories.innerHTML, /सत्यापित खबरें प्रकाशित होने पर यहाँ दिखाई देंगी/, 'the empty state explains what readers should expect');
+assert.equal(getElement('#hero-section').hidden, true, 'empty news hides the lead story section');
+assert.equal(getElement('#pagination').hidden, true, 'empty news hides pagination');
 
 const adminHtml = await readFile(new URL('../public/admin.html', import.meta.url), 'utf8');
 const adminScript = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+const discoveryWorkflow = await readFile(new URL('../.github/workflows/discover.yml', import.meta.url), 'utf8');
+assert.match(discoveryWorkflow, /\.state \| strings/, 'scheduled discovery checks the job result state');
+assert.match(discoveryWorkflow, /\.sourceCount \| numbers/, 'scheduled discovery rejects empty source selection');
+assert.match(discoveryWorkflow, /\.processedSources \| numbers/, 'scheduled discovery requires processed feed counts');
+assert.match(discoveryWorkflow, /state: \$state, sources: \$source_count, processed: \$processed_sources/, 'scheduled failures report discovery state and source counts');
 for (const field of ['ai-title', 'ai-summary', 'ai-body', 'ai-category', 'ai-location', 'ai-seo-title', 'ai-seo-description', 'ai-verification']) {
   assert.match(adminHtml, new RegExp(`id="${field}"`), `AI review dialog exposes ${field}`);
 }
@@ -96,5 +119,17 @@ assert.match(adminScript, /showActionConfirmation/, 'publishing and deletion use
 assert.match(adminScript, /\/api\/auth\/logout/, 'the security lock revokes the active session');
 assert.match(adminScript, /function icon\(name/, 'dashboard actions use inline Lucide-style SVG icons');
 assert.match(adminHtml, /id="security-panel"/, 'the dashboard includes an explicit session-security card');
+for (const field of ['story-category', 'story-location']) {
+  assert.match(adminHtml, new RegExp(`id="${field}"`), `manual submission exposes ${field}`);
+}
+for (const field of ['sourceName', 'sourceUrl', 'featuredImage', 'image']) {
+  assert.match(adminHtml, new RegExp(`name="${field}"`), `manual submission supports ${field}`);
+}
+assert.match(adminHtml, /PENDING_REVIEW/, 'manual submissions explain their review-only state');
+assert.match(adminScript, /requiresAdminVerification === true/, 'manual review actions are gated by the Admin role');
+assert.match(adminScript, /data-action="SENSITIVE_VERIFIED"/, 'sensitive manual stories require an explicit second verification action');
+assert.match(adminScript, /sensitiveReviewPending/, 'sensitive manual stories cannot be approved before the second verification');
+assert.match(adminScript, /statusLabels = \{ ACTIVE: 'सक्रिय', DISABLED: 'बंद', FAILED: 'त्रुटि', BLOCKED: 'अवरुद्ध', UNVERIFIED: 'सत्यापन बाकी' \}/, 'RSS status rendering distinguishes active, disabled, failed, blocked and unverified feeds');
+assert.match(adminScript, /source\.lastErrorCode[\s\S]*अंतिम सफल fetch:[\s\S]*पिछली जाँच:/, 'RSS source rows show last success, last attempt and classified errors');
 
-console.log('Frontend tests passed: public-news retry, AI review, publishing selection, and security controls are wired.');
+console.log('Frontend tests passed: public-news retry and empty state, reporter submission fields, RSS status rendering, AI review, publishing selection, and security controls.');

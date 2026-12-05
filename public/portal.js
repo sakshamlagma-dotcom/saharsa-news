@@ -13,6 +13,7 @@ const categories = [
   { id: 'villages', label: 'गांव की खबरें', value: 'गांव की खबरें' }
 ];
 let allStories = [];
+let pagination = { page: 1, total: 0, totalPages: 0 };
 
 $('#date').textContent = date.toLocaleDateString('hi-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 if ($('#day')) $('#day').textContent = date.toLocaleDateString('hi-IN', { day: '2-digit' });
@@ -100,7 +101,7 @@ function renderCategories(stories) {
 
 function render() {
   const params = new URLSearchParams(location.search);
-  const query = (params.get('q') || '').trim().toLocaleLowerCase('hi');
+  const query = (params.get('q') || '').trim().slice(0, 100).toLocaleLowerCase('hi');
   const category = params.get('category') || '';
   const stories = allStories.filter(article => {
     if (category && article.category !== category) return false;
@@ -108,15 +109,19 @@ function render() {
     return `${article.title} ${summary(article)} ${article.body || ''} ${article.category || ''}`.toLocaleLowerCase('hi').includes(query);
   });
   const count = $('#story-count');
-  const countLabel = stories.length === 1 ? '1 खबर' : `${stories.length} खबरें`;
+  const total = Number.isFinite(pagination.total) ? pagination.total : stories.length;
+  const countLabel = total === 1 ? '1 खबर' : `${total} खबरें`;
   count.textContent = `${countLabel}${query ? ` · “${query}” के परिणाम` : category ? ` · ${category}` : ''}`;
   renderTicker(stories);
 
   if (!stories.length) {
     $('#hero-section').hidden = true;
-    $('#stories').innerHTML = `<div class="empty">${allStories.length ? 'इस खोज में कोई खबर नहीं मिली।' : 'अभी कोई प्रकाशित खबर उपलब्ध नहीं है।'}</div>`;
+    $('#stories').innerHTML = allStories.length
+      ? '<div class="empty">इस खोज में कोई खबर नहीं मिली।</div>'
+      : '<div class="empty news-empty-state" role="status"><span class="empty-news-mark" aria-hidden="true">▤</span><h3>अभी कोई प्रकाशित खबर उपलब्ध नहीं है</h3><p>सत्यापित खबरें प्रकाशित होने पर यहाँ दिखाई देंगी।</p></div>';
     $('#trending-section').hidden = true;
     $('#category-sections').replaceChildren();
+    $('#pagination').hidden = true;
     return;
   }
 
@@ -127,22 +132,41 @@ function render() {
 
   const latest = stories.filter(article => article.id !== lead.id);
   $('#stories').innerHTML = latest.length
-    ? latest.slice(0, 12).map(article => card(article, { readMore: true })).join('')
+    ? latest.map(article => card(article, { readMore: true })).join('')
     : '<div class="empty">इस सूची में कोई अन्य खबर उपलब्ध नहीं है।</div>';
 
   const trending = stories.filter(article => article.isTrending).slice(0, 4);
   $('#trending-section').hidden = !trending.length;
   $('#trending-stories').innerHTML = trending.map(article => card(article)).join('');
   renderCategories(stories);
+  const pageCount = Number(pagination.totalPages) || 0;
+  $('#pagination').hidden = pageCount <= 1;
+  $('#previous-page').disabled = pagination.page <= 1;
+  $('#next-page').disabled = pagination.page >= pageCount;
+  $('#page-status').textContent = `पृष्ठ ${pagination.page} / ${pageCount}`;
 }
 
 async function load() {
   try {
-    const response = await fetch('/api/public/articles?limit=50', { headers: { accept: 'application/json' } });
+    const params = new URLSearchParams(location.search);
+    const page = Math.max(1, Number(params.get('page')) || 1);
+    const apiParams = new URLSearchParams({ page: String(page), limit: '13' });
+    const category = params.get('category');
+    const query = (params.get('q') || '').trim().slice(0, 100);
+    if (category) apiParams.set('category', category);
+    if (query) apiParams.set('q', query);
+    const response = await fetch(`/api/public/articles?${apiParams}`, { headers: { accept: 'application/json' } });
     if (!response.ok) throw new Error(`Published stories request failed (${response.status}).`);
     const payload = await response.json();
     const items = Array.isArray(payload) ? payload : payload.items;
     if (!Array.isArray(items)) throw new Error('Published stories response has an invalid shape.');
+    pagination = Array.isArray(payload)
+      ? { page: 1, total: items.length, totalPages: items.length ? 1 : 0 }
+      : {
+        page: Number(payload.page) || page,
+        total: Number(payload.total) || 0,
+        totalPages: Number(payload.totalPages) || 0
+      };
     const unique = new Map();
     for (const article of items) {
       if (article?.status && article.status !== 'PUBLISHED') continue;
@@ -158,6 +182,7 @@ async function load() {
     $('#hero-section').hidden = true;
     $('#trending-section').hidden = true;
     $('#category-sections').replaceChildren();
+    $('#pagination').hidden = true;
     $('#stories').innerHTML = '<div class="empty" role="alert">खबरें अभी लोड नहीं हो पाईं। कनेक्शन जाँचें और फिर प्रयास करें।<br><button class="retry-button" id="retry-stories" type="button">फिर प्रयास करें</button></div>';
   }
 }
@@ -188,11 +213,20 @@ $('#search-form').addEventListener('submit', event => {
   const query = $('#search-input').value.trim();
   const url = new URL(location.href);
   url.searchParams.delete('category');
+  url.searchParams.delete('page');
   if (query) url.searchParams.set('q', query);
   else url.searchParams.delete('q');
   url.hash = 'latest';
   location.href = `${url.pathname}${url.search}${url.hash}`;
 });
+function navigateToPage(page) {
+  const url = new URL(location.href);
+  url.searchParams.set('page', String(page));
+  url.hash = 'latest';
+  location.href = `${url.pathname}${url.search}${url.hash}`;
+}
+$('#previous-page').addEventListener('click', () => navigateToPage(pagination.page - 1));
+$('#next-page').addEventListener('click', () => navigateToPage(pagination.page + 1));
 $('#menu-toggle').addEventListener('click', event => {
   const expanded = event.currentTarget.getAttribute('aria-expanded') === 'true';
   event.currentTarget.setAttribute('aria-expanded', String(!expanded));
