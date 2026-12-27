@@ -99,10 +99,20 @@ const geminiFetcher = async (url, options) => {
   geminiCalls.push({ url, options });
   return geminiMock(url, options);
 };
+const importedArticleHtml = `<!doctype html><html><head><title>Community project title</title><meta property="og:title" content="सहरसा में सामुदायिक पुस्तकालय योजना की बैठक"><meta property="og:description" content="सहरसा में सामुदायिक पुस्तकालय योजना पर चर्चा की गई।"><meta property="og:site_name" content="Test Publisher"><meta property="og:image" content="https://images.example.test/publisher-photo.jpg"><link rel="canonical" href="https://publisher.example.test/news/saharsa-school?utm_source=feed"></head><body><article><p>सहरसा में सामुदायिक पुस्तकालय योजना पर बैठक हुई। आयोजकों ने इसके उद्देश्य और आगे की गतिविधियों के बारे में जानकारी साझा की।</p></article></body></html>`;
+const importedRssXml = `<?xml version="1.0"?><rss version="2.0"><channel><title>Test Publisher Feed</title><item><title>सहरसा में सड़क परिवहन योजनाओं का निरीक्षण</title><link>https://publisher.example.test/news/rss-story</link><description><![CDATA[<p>सहरसा जिले में सड़क परिवहन योजना का निरीक्षण किया गया। अधिकारियों ने परियोजना की प्रगति और आगे के काम का विवरण दिया।</p>]]></description><pubDate>Tue, 27 Dec 2026 09:00:00 GMT</pubDate><enclosure url="https://images.example.test/rss-photo.jpg" type="image/jpeg" /></item></channel></rss>`;
+const urlImportFetcher = async url => url.endsWith('/feed.xml')
+  ? { status: 200, contentType: 'application/rss+xml', body: importedRssXml, finalUrl: url }
+  : { status: 200, contentType: 'text/html; charset=utf-8', body: importedArticleHtml, finalUrl: url };
+const urlImportValidator = async value => {
+  const url = new URL(value);
+  if (url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname.endsWith('.internal')) throw new RssFeedError('UNSAFE_URL', 'Feed hostname resolves to a private or non-public network address.');
+  return { url, addresses: [{ address: '203.0.113.5', family: 4 }] };
+};
 const cloudinaryTestSecret = 'integration-test-cloudinary-secret';
 const geminiTestSecret = 'integration-test-gemini-secret';
 const appEnv = { ...process.env, NODE_ENV: 'test', SESSION_SECRET: 'integration-test-session-secret-0123456789', AUTOMATION_TOKEN: 'integration-test-automation-token', GEMINI_API_KEY: geminiTestSecret, AI_MODEL: 'gemini-2.5-flash', CLOUDINARY_CLOUD_NAME: 'integration-test-cloud', CLOUDINARY_API_KEY: 'integration-test-api-key', CLOUDINARY_API_SECRET: cloudinaryTestSecret };
-const app = createApp({ db, rssFetcher, geminiFetcher, env: appEnv });
+const app = createApp({ db, rssFetcher, geminiFetcher, urlImportFetcher, urlImportValidator, env: appEnv });
 const server = app.listen(0, '127.0.0.1');
 await new Promise((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
 const base = `http://127.0.0.1:${server.address().port}`;
@@ -125,6 +135,7 @@ try {
   assert.ok(config.rssRegions.includes('Supaul'));
   assert.ok(config.rssRegions.includes('National'));
   assert.equal(config.integrations.ai, true);
+  assert.equal(config.integrations.urlImport, true);
   assert.equal(JSON.stringify(config).includes(geminiTestSecret), false, 'public config does not disclose the Gemini secret');
   const adminPage = await fetch(`${base}/admin`);
   assert.equal(adminPage.status, 200);
@@ -135,6 +146,8 @@ try {
   assert.equal((await request('/api/sources')).status, 401, 'RSS management requires an authenticated SUPER_ADMIN');
   assert.equal((await request('/api/media/sign', { method: 'POST' })).status, 401, 'Cloudinary upload signing requires an authenticated newsroom user');
   assert.equal((await request('/api/ai/draft/not-yet-logged-in', { method: 'POST' })).status, 401, 'Gemini generation requires an authenticated newsroom user');
+  assert.equal((await request('/api/url-imports/history')).status, 401, 'URL import history requires an authenticated admin');
+  assert.equal((await request('/api/url-imports/preview', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: 'https://publisher.example.test/story' }) })).status, 401, 'URL import previews require an authenticated admin');
   assert.equal((await request('/api/articles/bulk', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'DELETE', ids: ['article-1'] }) })).status, 401, 'bulk article actions require an authenticated newsroom user');
   assert.equal(geminiCalls.length, 0, 'unauthenticated requests never call Gemini');
 
@@ -152,6 +165,86 @@ try {
   assert.match(mediaSignature.signature, /^[a-f0-9]{40}$/);
   assert.equal(mediaSignature.signature, createHash('sha1').update(`folder=saharsa-news&timestamp=${mediaSignature.timestamp}${cloudinaryTestSecret}`).digest('hex'));
   assert.equal(JSON.stringify(mediaSignature).includes(cloudinaryTestSecret), false, 'Cloudinary upload signatures do not expose the API secret');
+
+  const blockedImport = await request('/api/url-imports/preview', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: 'http://127.0.0.1/private' }) });
+  assert.equal(blockedImport.status, 422, 'private and loopback import targets are rejected');
+  assert.equal((await blockedImport.json()).code, 'UNSAFE_URL');
+  const importPreviewResponse = await request('/api/url-imports/preview', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ url: 'https://publisher.example.test/news/saharsa-school' })
+  });
+  assert.equal(importPreviewResponse.status, 201);
+  const importPreview = await importPreviewResponse.json();
+  assert.equal(importPreview.source.name, 'Test Publisher');
+  assert.equal(importPreview.source.url, 'https://publisher.example.test/news/saharsa-school');
+  assert.equal(importPreview.draft.headline, generatedGeminiDraft.headline);
+  assert.ok(importPreview.imageCandidate);
+  const unauthorizedImageImport = await request(`/api/url-imports/${importPreview.importId}/confirm`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ draft: generatedGeminiDraft, imageUrl: importPreview.imageCandidate, imageAuthorized: false })
+  });
+  assert.equal(unauthorizedImageImport.status, 400, 'publisher images require an explicit newsroom rights confirmation');
+  const signedImageImport = await request(`/api/url-imports/${importPreview.importId}/confirm`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ draft: generatedGeminiDraft, imageUrl: `${importPreview.imageCandidate}?token=publisher-private`, imageAuthorized: true })
+  });
+  assert.equal(signedImageImport.status, 400, 'signed image URLs are rejected so publisher tokens are not stored');
+  const importedResponse = await request(`/api/url-imports/${importPreview.importId}/confirm`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ draft: generatedGeminiDraft, imageUrl: importPreview.imageCandidate, imageAuthorized: true })
+  });
+  assert.equal(importedResponse.status, 201);
+  const imported = (await importedResponse.json()).article;
+  assert.equal(imported.status, 'PENDING_REVIEW');
+  assert.equal(imported.verified, false);
+  assert.equal(imported.requiresAdminVerification, true);
+  assert.equal(imported.submissionType, 'url_import');
+  assert.equal(imported.sourceName, 'Test Publisher');
+  assert.equal(imported.canonicalUrl, 'https://publisher.example.test/news/saharsa-school');
+  assert.equal(imported.sourceUrl, imported.canonicalUrl);
+  assert.ok(imported.importedAt);
+  assert.equal(imported.featuredImage, importPreview.imageCandidate);
+  assert.equal((await request(`/api/articles/${imported.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'APPROVED' }) })).status, 422, 'imported articles cannot skip human verification');
+  assert.equal((await request(`/api/articles/${imported.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'VERIFIED' }) })).status, 200);
+  assert.equal((await request(`/api/articles/${imported.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'APPROVED' }) })).status, 200);
+  assert.equal((await request(`/api/articles/${imported.id}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'PUBLISHED' }) })).status, 200);
+  const duplicateImport = await request('/api/url-imports/preview', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ url: 'https://publisher.example.test/news/saharsa-school' })
+  });
+  assert.equal(duplicateImport.status, 409, 'canonical article URLs are checked against existing articles');
+  assert.equal((await duplicateImport.json()).code, 'DUPLICATE');
+  const rssImportChoices = await request('/api/url-imports/preview', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ url: 'https://publisher.example.test/feed.xml' })
+  });
+  const rssChoices = await rssImportChoices.json();
+  assert.equal(rssImportChoices.status, 200);
+  assert.equal(rssChoices.needsSelection, true, 'RSS import requires the admin to choose a story');
+  const geminiMockBeforeDuplicatePreview = geminiMock;
+  geminiMock = async (_url, options) => {
+    const prompt = JSON.parse(options.body).contents[0].parts[0].text;
+    assert.match(prompt, /Existing newsroom headline candidates/);
+    assert.ok(prompt.includes(imported.id), 'Gemini receives only candidate IDs and headlines for duplicate comparison');
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ ...generatedGeminiDraft, possibleDuplicateIds: [imported.id] }) }] } }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const selectedRssPreview = await request('/api/url-imports/preview', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ url: 'https://publisher.example.test/feed.xml', selectedItemUrl: rssChoices.items[0].url })
+  });
+  assert.equal(selectedRssPreview.status, 201, 'selected RSS stories generate an editable AI preview');
+  const selectedRssDraft = await selectedRssPreview.json();
+  assert.equal(selectedRssDraft.possibleDuplicates[0].id, imported.id, 'Gemini identifies likely same-event headlines for human review');
+  const unacknowledgedPossibleDuplicate = await request(`/api/url-imports/${selectedRssDraft.importId}/confirm`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ draft: selectedRssDraft.draft })
+  });
+  assert.equal(unacknowledgedPossibleDuplicate.status, 422, 'an AI duplicate warning requires explicit human review');
+  geminiMock = geminiMockBeforeDuplicatePreview;
+  const importHistory = await request('/api/url-imports/history').then(response => response.json());
+  assert.ok(importHistory.items.some(item => item.status === 'IMPORTED' && item.articleId === imported.id));
+  assert.ok(importHistory.items.some(item => item.status === 'DUPLICATE'));
+  assert.ok(importHistory.items.some(item => item.status === 'FAILED' && item.errorCode === 'UNSAFE_URL'));
+  assert.equal((await db.collection('render_url_imports').findOne({ id: importPreview.importId })).draft, null, 'successful history keeps import metadata without retaining source text or the generated preview');
 
   const created = await request('/api/articles', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'सहरसा में स्कूलों की नई पहल', body: 'सहरसा जिले के स्कूलों में आज एक नई शैक्षणिक पहल शुरू की गई है। अधिकारियों ने कार्यक्रम की जानकारी साझा की।', category: 'शिक्षा', location: 'Saharsa City', sourceName: 'जिला संवाददाता', sourceUrl: 'https://source.example.test/original-report', featuredImage: 'https://images.example.test/manual.jpg', imageCaption: 'विद्यालय कार्यक्रम की तस्वीर', imageAlt: 'विद्यालय में छात्र कार्यक्रम में भाग लेते हुए', isFeatured: true, isBreaking: true, isTrending: true }) });
   assert.equal(created.status, 201);
@@ -201,18 +294,23 @@ try {
 
   const publicList = await fetch(base + '/api/public/articles');
   const publicArticles = await publicList.json();
-  assert.equal(publicArticles.length, 1);
-  assert.equal(publicArticles[0].isBreaking, true);
-  assert.equal(publicArticles[0].isFeatured, true);
-  assert.equal(publicArticles[0].isTrending, true);
-  assert.equal(publicArticles[0].submissionType, undefined, 'public articles do not expose newsroom review metadata');
-  const publicPageResponse = await fetch(base + '/api/public/articles?page=1&limit=1&category=%E0%A4%B6%E0%A4%BF%E0%A4%95%E0%A5%8D%E0%A4%B7%E0%A4%BE&q=%E0%A4%A8%E0%A4%88');
+  assert.equal(publicArticles.length, 2);
+  const manualPublicArticle = publicArticles.find(item => item.id === article.id);
+  assert.equal(manualPublicArticle.isBreaking, true);
+  assert.equal(manualPublicArticle.isFeatured, true);
+  assert.equal(manualPublicArticle.isTrending, true);
+  assert.equal(manualPublicArticle.submissionType, undefined, 'public articles do not expose newsroom review metadata');
+  const importedPublicArticle = publicArticles.find(item => item.id === imported.id);
+  assert.ok(importedPublicArticle);
+  assert.equal(importedPublicArticle.needsVerification, undefined, 'private verification notes stay in the newsroom');
+  assert.equal(importedPublicArticle.importedAt, undefined, 'internal import timestamps stay out of the public API');
+  const publicPageResponse = await fetch(base + '/api/public/articles?page=1&limit=1&category=%E0%A4%B6%E0%A4%BF%E0%A4%95%E0%A5%8D%E0%A4%B7%E0%A4%BE&q=%E0%A4%B8%E0%A5%8D%E0%A4%95%E0%A5%82%E0%A4%B2%E0%A5%8B%E0%A4%82');
   const publicPage = await publicPageResponse.json();
   assert.equal(publicPage.items.length, 1);
   assert.equal(publicPage.total, 1);
   assert.equal(publicPage.totalPages, 1);
   assert.equal(publicPage.items[0].id, article.id, 'public pagination filters published articles by category and search text');
-  const clampedPublicPage = await fetch(base + '/api/public/articles?page=99&limit=1&category=%E0%A4%B6%E0%A4%BF%E0%A4%95%E0%A5%8D%E0%A4%B7%E0%A4%BE');
+  const clampedPublicPage = await fetch(base + '/api/public/articles?page=99&limit=1&category=%E0%A4%B6%E0%A4%BF%E0%A4%95%E0%A5%8D%E0%A4%B7%E0%A4%BE&q=%E0%A4%B8%E0%A5%8D%E0%A4%95%E0%A5%82%E0%A4%B2%E0%A5%8B%E0%A4%82');
   assert.equal((await clampedPublicPage.json()).page, 1, 'out-of-range public page requests clamp to the last available page');
   const invalidRegexSearch = await fetch(base + '/api/public/articles?page=1&q=%5B');
   assert.equal((await invalidRegexSearch.json()).total, 0, 'public search treats regular-expression syntax as literal text');
@@ -256,7 +354,7 @@ try {
   assert.match(articleHtml, /class="image-fallback" hidden/);
 
   const list = await request('/api/articles');
-  assert.equal((await list.json()).total, 3);
+  assert.equal((await list.json()).total, 4);
   const edit = await request(`/api/articles/${article.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ summary: 'संपादित सारांश', featuredImage: 'https://images.example.test/edited.jpg', imageCaption: 'नई तस्वीर', imageAlt: 'कार्यक्रम का दृश्य', isFeatured: false, isBreaking: false, isTrending: false }) });
   const editedArticle = await edit.json();
   assert.equal(editedArticle.status, 'PENDING_REVIEW', 'editing a published manual article withdraws it for Admin re-review');
@@ -332,11 +430,12 @@ try {
   assert.equal((await repeatedDiscovery.json()).added, 0, 'canonical/title duplicates are skipped');
   const schoolStory = rssStories.find(item => !item.title.includes('दुर्घटना'));
   assert.ok(schoolStory);
+  const geminiCallsBeforeMissingSecret = geminiCalls.length;
   appEnv.GEMINI_API_KEY = '';
   const missingGeminiSecret = await request(`/api/ai/draft/${schoolStory.id}`, { method: 'POST' });
   assert.equal(missingGeminiSecret.status, 503, 'draft generation fails clearly when the server-side secret is absent');
   appEnv.GEMINI_API_KEY = geminiTestSecret;
-  assert.equal(geminiCalls.length, 0, 'missing-secret requests do not call the provider');
+  assert.equal(geminiCalls.length, geminiCallsBeforeMissingSecret, 'missing-secret requests do not call the provider');
   const generatedResponse = await request(`/api/ai/draft/${schoolStory.id}`, { method: 'POST' });
   assert.equal(generatedResponse.status, 201);
   const generatedRecord = await generatedResponse.json();
@@ -494,6 +593,8 @@ try {
   const editorLogin = await request('/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'editor@example.test', password: 'editor-test-password-123' }) });
   assert.equal(editorLogin.status, 200);
   assert.equal((await request('/api/sources')).status, 403, 'non-SUPER_ADMIN users cannot manage RSS sources');
+  assert.equal((await request('/api/url-imports/history')).status, 403, 'URL import history is restricted to admins');
+  assert.equal((await request('/api/url-imports/preview', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: 'https://publisher.example.test/news/saharsa-school' }) })).status, 403, 'editors cannot create URL import previews');
   assert.equal((await request('/api/sources', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Forbidden', url: 'https://feeds.example.test/nope', category: 'शिक्षा', region: 'Saharsa City' }) })).status, 403);
   assert.equal((await request('/api/sources/nonexistent', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled: false }) })).status, 403);
   assert.equal((await request('/api/sources/nonexistent', { method: 'DELETE' })).status, 403);

@@ -228,12 +228,12 @@ export function parseRssFeed(xml) {
   return { title, items };
 }
 
-function requestPinned(url, addresses, { timeoutMs = 8000 } = {}) {
+function requestPinned(url, addresses, { timeoutMs = 8000, accept = 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.5', userAgent = 'SaharsaNews-RSS/1.0', maxBytes = MAX_FEED_BYTES } = {}) {
   return new Promise((resolve, reject) => {
     const transport = url.protocol === 'https:' ? httpsRequest : httpRequest;
     const request = transport(url, {
       method: 'GET',
-      headers: { accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.5', 'accept-encoding': 'identity', 'user-agent': 'SaharsaNews-RSS/1.0' },
+      headers: { accept, 'accept-encoding': 'identity', 'user-agent': userAgent },
       timeout: timeoutMs,
       maxHeaderSize: 16 * 1024,
       lookup: (_host, options, callback) => {
@@ -243,14 +243,15 @@ function requestPinned(url, addresses, { timeoutMs = 8000 } = {}) {
     }, response => {
       const status = response.statusCode || 0;
       const location = response.headers.location;
+      const contentType = String(response.headers['content-type'] || '').slice(0, 160);
       if (REDIRECT_STATUSES.has(status)) {
         response.resume();
-        resolve({ status, location, body: '' });
+        resolve({ status, location, contentType, body: '' });
         return;
       }
       if (status < 200 || status >= 300) {
         response.resume();
-        resolve({ status, body: '' });
+        resolve({ status, contentType, body: '' });
         return;
       }
       const chunks = [];
@@ -258,7 +259,7 @@ function requestPinned(url, addresses, { timeoutMs = 8000 } = {}) {
       let settled = false;
       response.on('data', chunk => {
         size += chunk.length;
-        if (size > MAX_FEED_BYTES && !settled) {
+        if (size > maxBytes && !settled) {
           settled = true;
           response.destroy();
           reject(new RssFeedError('FEED_TOO_LARGE', 'Feed response exceeded the size limit.'));
@@ -267,7 +268,7 @@ function requestPinned(url, addresses, { timeoutMs = 8000 } = {}) {
       response.on('end', () => {
         if (settled) return;
         settled = true;
-        resolve({ status, body: Buffer.concat(chunks).toString('utf8') });
+        resolve({ status, contentType, body: Buffer.concat(chunks).toString('utf8') });
       });
       response.on('error', error => {
         if (!settled) { settled = true; reject(error); }
@@ -376,6 +377,20 @@ async function fetchWithRedirects(value, options) {
     current = new URL(response.location, url).toString();
   }
   throw new RssFeedError('REDIRECT_LIMIT', 'Feed redirect limit exceeded.');
+}
+
+export async function fetchSafeDocument(value, options = {}) {
+  const { response, finalUrl } = await fetchWithRedirects(value, {
+    ...options,
+    timeoutMs: options.timeoutMs ?? 10000,
+    maxBytes: options.maxBytes ?? 1024 * 1024,
+    accept: options.accept ?? 'text/html, application/xhtml+xml, application/rss+xml, application/atom+xml, application/xml;q=0.9, text/xml;q=0.8',
+    userAgent: options.userAgent ?? 'SaharsaNews-RSS/1.0'
+  });
+  if (response.status < 200 || response.status >= 300) {
+    throw new RssFeedError(`HTTP_${response.status}`, `Publisher returned HTTP ${response.status}.`);
+  }
+  return { status: response.status, contentType: response.contentType || '', body: response.body, finalUrl };
 }
 
 function safeFetchError(error) {

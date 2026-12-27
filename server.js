@@ -8,16 +8,17 @@ import { MongoClient } from 'mongodb';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { canonicalizeArticleUrl, feedErrorMessage, fetchRssFeed, normalizeTitle, safeImageUrl, validateFeedUrl } from './rss.js';
+import { canonicalizeArticleUrl, feedErrorMessage, fetchRssFeed, fetchSafeDocument, normalizeTitle, safeImageUrl, validateFeedUrl } from './rss.js';
 import { ARTICLE_LOCATIONS, RSS_REGIONS, SAHARSA_BLOCKS, canonicalLocation, classifyLocation } from './location.js';
 import { GeminiApiError, generateGeminiDraft, resolveGeminiModel, validateGeminiDraft } from './worker/src/gemini.js';
+import { duplicateArticleQuery, extractArticleMetadata, extractSelectedRssArticle, isRssDocument, listRssImportChoices, NewsImportError, redactSubmittedUrl } from './news-import.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const locations = SAHARSA_BLOCKS;
 const categories = ['सहरसा', 'राजनीति', 'अपराध', 'शिक्षा', 'रोजगार', 'स्वास्थ्य', 'खेल', 'व्यापार', 'गांव की खबरें', 'सरकारी योजनाएं', 'बिहार', 'देश', 'मौसम', 'अन्य'];
 const RSS_MAX_AGE_DAYS = 7;
 const sensitive = /अपराध|हत्या|दुर्घटना|आरोप|बलात्कार|चोरी|पुलिस|राजनीति|घायल|मौत|मृत्यु|crime|death|accident|allegation/i;
-const collectionNames = { users: 'render_users', sessions: 'render_sessions', articles: 'render_articles', sources: 'render_news_sources', audit: 'render_audit_logs' };
+const collectionNames = { users: 'render_users', sessions: 'render_sessions', articles: 'render_articles', sources: 'render_news_sources', audit: 'render_audit_logs', imports: 'render_url_imports' };
 let activeDiscoveryPromise = null;
 const rssRegions = [...RSS_REGIONS, 'Saharsa City', 'Patarghat', 'Banma Itahri'];
 const startupStages = new Set(['environment_validation', 'mongodb_initialization', 'http_initialization', 'post_listen_initialization']);
@@ -27,7 +28,8 @@ function articleRow(row) {
   return row ? {
     id: row.id, title: row.title, slug: row.slug, body: row.body, summary: row.summary || '',
     seoTitle: row.seo_title || '', seoDescription: row.seo_description || '', sourceUrl: row.source_url || '',
-    sourceName: row.source_name || '', category: row.category, location: row.location, status: row.status,
+    sourceName: row.source_name || '', sourceAuthor: row.source_author || '', canonicalUrl: row.canonical_url || '', importedAt: row.imported_at || null,
+    category: row.category, location: row.location, status: row.status,
     featuredImage: row.featured_image || row.featuredImage || '',
     imageCaption: row.image_caption || row.imageCaption || '',
     imageAlt: row.image_alt || row.imageAlt || row.title || '',
@@ -35,6 +37,7 @@ function articleRow(row) {
     isBreaking: row.is_breaking === true || row.is_breaking === 1 || row.isBreaking === true,
     isTrending: row.is_trending === true || row.is_trending === 1 || row.isTrending === true,
     region: row.rss_region || row.location, sourcePublishedAt: row.source_published_at || null, discoveredAt: row.discovered_at || null,
+    needsVerification: Array.isArray(row.needs_verification) ? row.needs_verification : [],
     verified: Boolean(row.verified), requiresAdminVerification: row.requires_admin_verification === true,
     sensitiveReviewRequired: row.sensitive_review_required === true, sensitiveVerified: row.sensitive_verified === true || row.sensitive_verified === 1,
     submissionType: row.submission_type || 'rss',
@@ -50,6 +53,8 @@ function publicArticleRow(row) {
   delete article.sensitiveVerified;
   delete article.submissionType;
   delete article.authorId;
+  delete article.needsVerification;
+  delete article.importedAt;
   return article;
 }
 function aiDraftRow(row) {
@@ -322,15 +327,20 @@ export async function ensureIndexes(db) {
   await Promise.all([
     db.collection(collectionNames.users).createIndex({ email: 1 }, { unique: true }),
     db.collection(collectionNames.articles).createIndex({ slug: 1 }, { unique: true }),
+    db.collection(collectionNames.articles).createIndex({ created_at: -1 }),
     db.collection(collectionNames.articles).createIndex({ status: 1, created_at: -1 }),
     db.collection(collectionNames.articles).createIndex({ category: 1, location: 1 }),
     db.collection(collectionNames.articles).createIndex({ canonical_url: 1 }),
     db.collection(collectionNames.articles).createIndex({ rss_title_key: 1 }),
+    db.collection(collectionNames.articles).createIndex({ url_import_key: 1 }, { unique: true, sparse: true }),
     db.collection(collectionNames.sources).createIndex({ url: 1 }, { unique: true }),
     db.collection(collectionNames.sources).createIndex({ enabled: 1 }),
     db.collection(collectionNames.audit).createIndex({ created_at: -1 }),
     db.collection(collectionNames.sessions).createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
-    db.collection('render_automation_jobs').createIndex({ type: 1, created_at: -1 })
+    db.collection('render_automation_jobs').createIndex({ type: 1, created_at: -1 }),
+    db.collection(collectionNames.imports).createIndex({ id: 1 }, { unique: true }),
+    db.collection(collectionNames.imports).createIndex({ created_at: -1 }),
+    db.collection(collectionNames.imports).createIndex({ admin_id: 1, created_at: -1 })
   ]);
 }
 
@@ -359,7 +369,7 @@ class MongoSessionStore extends session.Store {
   }
 }
 
-export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, geminiFetcher = fetch } = {}) {
+export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, geminiFetcher = fetch, urlImportFetcher = fetchSafeDocument, urlImportValidator = validateFeedUrl } = {}) {
   if (!db) throw new Error('A connected MongoDB database is required.');
   if (env.NODE_ENV === 'production' && (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32)) {
     throw new Error('Set a SESSION_SECRET of at least 32 characters in production.');
@@ -373,10 +383,12 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, ge
   const aiDrafts = db.collection('render_ai_drafts');
   const automationJobs = db.collection('render_automation_jobs');
   const settings = db.collection('render_settings');
+  const urlImports = db.collection(collectionNames.imports);
   const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHeaders: true, legacyHeaders: false });
   const rssTestLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHeaders: true, legacyHeaders: false });
   const articleSubmissionLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHeaders: true, legacyHeaders: false });
   const aiDraftLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false });
+  const urlImportLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false });
   const automationLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false });
   const countEnabledSources = () => sources.countDocuments({ enabled: enabledFilter() });
   const addAudit = async (req, action, entity, id, details = {}) => {
@@ -395,8 +407,11 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, ge
     const id = randomUUID();
     const timestamp = now();
     const row = {
-      id, title: fields.title, slug: slugifyHindi(fields.title), body: fields.body, summary: '', seo_title: '', seo_description: '',
+      id, title: fields.title, slug: slugifyHindi(fields.title), body: fields.body,
       source_url: fields.sourceUrl || '', source_name: fields.sourceName || '', category: fields.category, location: fields.location,
+      source_author: fields.sourceAuthor || '', canonical_url: fields.canonicalUrl || '', imported_url: fields.importedUrl || '', imported_at: fields.importedAt || null,
+      source_published_at: fields.sourcePublishedAt || null, summary: fields.summary || '', seo_title: fields.seoTitle || '', seo_description: fields.seoDescription || '',
+      rss_title_key: fields.rssTitleKey || normalizeTitle(fields.title), needs_verification: Array.isArray(fields.needsVerification) ? fields.needsVerification : [],
       featured_image: fields.featuredImage || '',
       image_caption: fields.imageCaption || '', image_alt: fields.imageAlt || fields.title,
       is_featured: Boolean(fields.isFeatured), is_breaking: Boolean(fields.isBreaking), is_trending: Boolean(fields.isTrending),
@@ -404,6 +419,7 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, ge
       sensitive_review_required: Boolean(fields.sensitiveReviewRequired), submission_type: fields.submissionType || 'manual',
       author_id: req.session.user?.id || null, created_at: timestamp, updated_at: timestamp, published_at: null
     };
+    if (fields.urlImportKey) row.url_import_key = fields.urlImportKey;
     await articles.insertOne(row);
     return articleRow(row);
   };
@@ -425,7 +441,158 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, ge
       res.status(503).json({ status: 'error', database: 'mongodb', time: now() });
     }
   });
-  app.get('/api/config', async (_req, res) => res.json({ siteName: env.SITE_NAME || 'Saharsa News', tagline: 'सहरसा की हर खबर, सबसे पहले।', locations, articleLocations: ARTICLE_LOCATIONS, categories, rssRegions, integrations: { rss: Boolean(await countEnabledSources() || env.RSS_FEEDS?.trim()), ai: Boolean(env.GEMINI_API_KEY), cloudinary: Boolean(env.CLOUDINARY_CLOUD_NAME && env.CLOUDINARY_API_KEY && env.CLOUDINARY_API_SECRET), facebook: Boolean(env.META_PAGE_ACCESS_TOKEN && env.META_PAGE_ID), instagram: Boolean(env.INSTAGRAM_ACCOUNT_ID && env.META_PAGE_ACCESS_TOKEN) } }));
+  app.get('/api/config', async (_req, res) => res.json({ siteName: env.SITE_NAME || 'Saharsa News', tagline: 'सहरसा की हर खबर, सबसे पहले।', locations, articleLocations: ARTICLE_LOCATIONS, categories, rssRegions, integrations: { rss: Boolean(await countEnabledSources() || env.RSS_FEEDS?.trim()), ai: Boolean(env.GEMINI_API_KEY), cloudinary: Boolean(env.CLOUDINARY_CLOUD_NAME && env.CLOUDINARY_API_KEY && env.CLOUDINARY_API_SECRET), facebook: Boolean(env.META_PAGE_ACCESS_TOKEN && env.META_PAGE_ID), instagram: Boolean(env.INSTAGRAM_ACCOUNT_ID && env.META_PAGE_ACCESS_TOKEN), urlImport: true } }));
+  app.get('/api/url-imports/history', requireRole('SUPER_ADMIN', 'ADMIN'), async (req, res) => {
+    const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 25));
+    const rows = await urlImports.find({}).sort({ created_at: -1 }).limit(limit).toArray();
+    res.json({ items: rows.map(row => ({
+      id: row.id, status: row.status, title: row.title || '', sourceName: row.source_name || '', sourceUrl: row.canonical_url || row.submitted_url || '',
+      createdAt: row.created_at, importedAt: row.imported_at || null, adminEmail: row.admin_email || '', errorCode: row.error_code || '',
+      errorMessage: row.error_message || '', duplicateTitle: row.duplicate_title || '', articleId: row.article_id || null
+    })) });
+  });
+  app.post('/api/url-imports/preview', requireRole('SUPER_ADMIN', 'ADMIN'), urlImportLimiter, async (req, res) => {
+    const inputUrl = String(req.body?.url || '').trim();
+    const selectedItemUrl = String(req.body?.selectedItemUrl || '').trim();
+    const safeSubmittedUrl = redactSubmittedUrl(inputUrl);
+    const saveAttempt = async (status, fields = {}) => {
+      const id = randomUUID();
+      const row = {
+        _id: id, id, status, admin_id: req.session.user.id, admin_email: req.session.user.email || '', submitted_url: safeSubmittedUrl,
+        created_at: now(), updated_at: now(), ...fields
+      };
+      await urlImports.insertOne(row);
+      return row;
+    };
+    if (!inputUrl || inputUrl.length > 2048) {
+      await saveAttempt('FAILED', { error_code: 'INVALID_URL', error_message: 'Enter a valid article URL.' });
+      return res.status(400).json({ error: 'Enter an article URL up to 2,048 characters.', code: 'INVALID_URL' });
+    }
+    try {
+      await urlImportValidator(inputUrl);
+      const document = await urlImportFetcher(inputUrl);
+      let source;
+      if (isRssDocument(document)) {
+        const choices = listRssImportChoices(document);
+        if (!choices.items.length) throw new NewsImportError('RSS_EMPTY', 'No usable story links were found in this publisher feed.', 422);
+        if (!selectedItemUrl) return res.json({ needsSelection: true, feedTitle: choices.feedTitle, items: choices.items });
+        await urlImportValidator(selectedItemUrl);
+        source = extractSelectedRssArticle(document, selectedItemUrl);
+      } else {
+        if (selectedItemUrl) throw new NewsImportError('RSS_SELECTION_INVALID', 'The selected story no longer matches an RSS feed. Submit the article URL again.', 400);
+        source = extractArticleMetadata(document.body, document);
+      }
+      const canonicalUrl = canonicalizeArticleUrl(source.canonicalUrl || source.sourceUrl);
+      if (!canonicalUrl || !source.title || !source.body) throw new NewsImportError('ARTICLE_METADATA_INVALID', 'The article did not expose enough safe metadata to import.', 422);
+      const recentArticles = await articles.find({}).sort({ created_at: -1 }).limit(100).toArray();
+      const normalizedSourceTitle = normalizeTitle(source.title);
+      const duplicate = await articles.findOne(duplicateArticleQuery(canonicalUrl, source.title))
+        || recentArticles.find(article => article.title && normalizeTitle(article.title) === normalizedSourceTitle);
+      if (duplicate) {
+        await saveAttempt('DUPLICATE', { title: source.title, source_name: source.sourceName, canonical_url: canonicalUrl, duplicate_article_id: duplicate.id, duplicate_title: duplicate.title });
+        return res.status(409).json({ error: 'A possible matching article already exists. Review it in the newsroom before importing again.', code: 'DUPLICATE', duplicate: { id: duplicate.id, title: duplicate.title, status: duplicate.status } });
+      }
+      const classification = classifyLocation(`${source.title}\n${source.body}`);
+      const trustedLocation = ARTICLE_LOCATIONS.includes(classification.location) && classification.location !== 'Unknown' ? classification.location : 'Unknown';
+      const duplicateCandidates = recentArticles.filter(article => article.status !== 'REJECTED' && article.id && article.title).slice(0, 20).map(article => ({
+        id: article.id, title: article.title, sourceName: article.source_name || '', sourceUrl: article.canonical_url || article.source_url || ''
+      }));
+      const draft = await generateGeminiDraft({
+        article: { title: source.title, body: source.body, sourceName: source.sourceName, sourceUrl: canonicalUrl },
+        apiKey: env.GEMINI_API_KEY, model: resolveGeminiModel(env.AI_MODEL), categories, locations: ARTICLE_LOCATIONS,
+        trustedLocation, duplicateCandidates, fetchImpl: geminiFetcher
+      });
+      const possibleDuplicates = duplicateCandidates.filter(candidate => draft.possibleDuplicateIds.includes(candidate.id));
+      const id = randomUUID();
+      const createdAt = now();
+      const row = {
+        _id: id, id, status: 'PREVIEW_READY', admin_id: req.session.user.id, admin_email: req.session.user.email || '',
+        submitted_url: safeSubmittedUrl, source_name: source.sourceName, source_author: source.author || '', source_url: canonicalUrl,
+        canonical_url: canonicalUrl, title: source.title.slice(0, 300), published_at_source: source.publishedAt || null,
+        featured_image_candidate: source.featuredImage || '', possible_duplicate_ids: possibleDuplicates.map(candidate => candidate.id), draft, created_at: createdAt, updated_at: createdAt,
+        expires_at: new Date(Date.now() + 30 * 60 * 1000).toISOString()
+      };
+      await urlImports.insertOne(row);
+      await addAudit(req, 'url_news_import_preview_created', 'url_import', id, { canonicalUrl, sourceName: source.sourceName });
+      return res.status(201).json({
+        importId: id,
+        source: { name: source.sourceName, author: source.author || '', url: canonicalUrl, submittedUrl: safeSubmittedUrl, publishedAt: source.publishedAt || null },
+        imageCandidate: source.featuredImage || '', possibleDuplicates, draft
+      });
+    } catch (error) {
+      const code = error instanceof NewsImportError || error instanceof GeminiApiError ? error.code : String(error?.code || 'IMPORT_FAILED');
+      const status = error instanceof NewsImportError || error instanceof GeminiApiError ? error.status : 422;
+      const message = error instanceof NewsImportError || error instanceof GeminiApiError ? error.message : feedErrorMessage(error);
+      try { await saveAttempt('FAILED', { error_code: code, error_message: message.slice(0, 300) }); } catch { /* Preserve the safe API error if history storage is unavailable. */ }
+      if (error instanceof GeminiApiError && error.retryAfter && /^\d{1,5}$/.test(error.retryAfter)) res.set('Retry-After', error.retryAfter);
+      return res.status(status).json({ error: message, code });
+    }
+  });
+  app.post('/api/url-imports/:id/confirm', requireRole('SUPER_ADMIN', 'ADMIN'), urlImportLimiter, async (req, res) => {
+    const record = await urlImports.findOne({ id: req.params.id });
+    if (!record) return res.sendStatus(404);
+    if (record.admin_id !== req.session.user.id) return res.status(403).json({ error: 'Only the admin who created this preview can save it.' });
+    if (record.status !== 'PREVIEW_READY' || !record.expires_at || Date.parse(record.expires_at) <= Date.now()) return res.status(409).json({ error: 'This preview has expired or was already used. Import the article again.' });
+    if (record.possible_duplicate_ids?.length && !parseBoolean(req.body?.acknowledgePossibleDuplicates)) return res.status(422).json({ error: 'Review the possible duplicate stories before saving this draft.', code: 'POSSIBLE_DUPLICATE_REVIEW_REQUIRED' });
+    let draft;
+    try {
+      const supplied = req.body?.draft || {};
+      draft = validateGeminiDraft({ ...supplied, headline: text(supplied.headline), summary: text(supplied.summary), body: text(supplied.body), seoTitle: text(supplied.seoTitle), seoDescription: text(supplied.seoDescription) }, { categories, locations: ARTICLE_LOCATIONS });
+    } catch (error) {
+      if (error instanceof GeminiApiError) return res.status(error.status).json({ error: 'Review the headline, summary, story, category, location and SEO fields before saving.', code: error.code });
+      throw error;
+    }
+    const imageUrl = String(req.body?.imageUrl || '').trim();
+    const imageAuthorized = parseBoolean(req.body?.imageAuthorized);
+    let featuredImage = '';
+    if (imageUrl) {
+      let parsedImageUrl;
+      try { parsedImageUrl = new URL(imageUrl); } catch { return res.status(400).json({ error: 'Enter a valid public image URL.' }); }
+      if (parsedImageUrl.search || parsedImageUrl.hash) return res.status(400).json({ error: 'Use a public image URL without query tokens or fragments.' });
+      featuredImage = safeImageUrl(imageUrl);
+      if (!imageAuthorized || !featuredImage) return res.status(400).json({ error: 'Add a public image URL and confirm that the newsroom has permission to use it.' });
+      try {
+        const validationUrl = new URL(featuredImage);
+        validationUrl.search = '';
+        await urlImportValidator(validationUrl.toString());
+      } catch { return res.status(400).json({ error: 'The image URL must use a public HTTP or HTTPS host.' }); }
+    }
+    const claim = await urlImports.updateOne({ id: record.id, admin_id: req.session.user.id, status: 'PREVIEW_READY' }, { $set: { status: 'SAVING', updated_at: now() } });
+    if (!claim.matchedCount) return res.status(409).json({ error: 'This preview was already handled. Refresh import history.' });
+    const recentArticles = await articles.find({}).sort({ created_at: -1 }).limit(100).toArray();
+    const normalizedTitles = new Set([normalizeTitle(record.title), normalizeTitle(draft.headline)].filter(Boolean));
+    const duplicate = await articles.findOne(duplicateArticleQuery(record.canonical_url, draft.headline))
+      || await articles.findOne(duplicateArticleQuery(record.canonical_url, record.title))
+      || recentArticles.find(article => article.title && normalizedTitles.has(normalizeTitle(article.title)));
+    if (duplicate) {
+      await urlImports.updateOne({ id: record.id }, { $set: { status: 'DUPLICATE', duplicate_article_id: duplicate.id, duplicate_title: duplicate.title, updated_at: now() } });
+      return res.status(409).json({ error: 'A matching article was saved while this preview was open.', code: 'DUPLICATE', duplicate: { id: duplicate.id, title: duplicate.title, status: duplicate.status } });
+    }
+    const sensitiveReviewRequired = sensitive.test(`${draft.headline} ${draft.body}`);
+    const importedAt = now();
+    let article;
+    try {
+      article = await createArticle(req, {
+        title: draft.headline, body: draft.body, summary: draft.summary, seoTitle: draft.seoTitle, seoDescription: draft.seoDescription,
+        category: draft.category, location: draft.location, sourceName: record.source_name, sourceAuthor: record.source_author,
+        sourceUrl: record.canonical_url, canonicalUrl: record.canonical_url, importedUrl: record.submitted_url, importedAt,
+        sourcePublishedAt: record.published_at_source, rssTitleKey: normalizeTitle(record.title), featuredImage, imageAlt: featuredImage ? `${draft.headline} (authorized publisher image)` : draft.headline,
+        status: 'PENDING_REVIEW', requiresAdminVerification: true, sensitiveReviewRequired, needsVerification: draft.needsVerification,
+        submissionType: 'url_import', urlImportKey: record.canonical_url
+      });
+    } catch (error) {
+      if (error?.code === 11000) {
+        const existing = await articles.findOne(duplicateArticleQuery(record.canonical_url, draft.headline));
+        await urlImports.updateOne({ id: record.id }, { $set: { status: 'DUPLICATE', duplicate_article_id: existing?.id || null, duplicate_title: existing?.title || draft.headline, updated_at: now() } });
+        return res.status(409).json({ error: 'A matching article was imported by another newsroom session.', code: 'DUPLICATE' });
+      }
+      await urlImports.updateOne({ id: record.id }, { $set: { status: 'FAILED', error_code: 'ARTICLE_SAVE_FAILED', error_message: 'The article could not be saved.', updated_at: now() } });
+      throw error;
+    }
+    await urlImports.updateOne({ id: record.id, status: 'SAVING' }, { $set: { status: 'IMPORTED', article_id: article.id, imported_at: importedAt, updated_at: importedAt, draft: null } });
+    await addAudit(req, 'url_news_imported', 'article', article.id, { importId: record.id, canonicalUrl: record.canonical_url, status: 'PENDING_REVIEW' });
+    return res.status(201).json({ article, status: 'PENDING_REVIEW' });
+  });
   app.post('/api/media/sign', requireRole('SUPER_ADMIN', 'ADMIN', 'EDITOR', 'REPORTER'), (req, res) => {
     if (!env.CLOUDINARY_CLOUD_NAME || !env.CLOUDINARY_API_KEY || !env.CLOUDINARY_API_SECRET) {
       return res.status(503).json({ error: 'Cloudinary image uploads are not configured.' });
