@@ -1,7 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { classifyLocation, createCloudinaryUploadSignature, discover, extractFeedImage, parseFeedItems, safeImageUrl, safeRemoteUrl } from '../src/index.js';
+import worker, { classifyLocation, createCloudinaryUploadSignature, discover, extractFeedImage, parseFeedItems, safeImageUrl, safeRemoteUrl } from '../src/index.js';
+
+test('Worker root identifies the API and links to its health endpoint',async()=>{
+  const response=await worker.fetch(new Request('https://api.example.test/'),{},{});
+  assert.equal(response.status,200);
+  assert.deepEqual(await response.json(),{service:'saharsa-news-api',health:'/api/health'});
+});
+
+test('unknown Worker paths retain the API not-found response',async()=>{
+  const response=await worker.fetch(new Request('https://api.example.test/not-a-route'),{},{});
+  assert.equal(response.status,404);
+  assert.deepEqual(await response.json(),{error:'API route नहीं मिला।'});
+});
 
 test('Cloudinary signed upload remains compatible with direct browser uploads',async()=>{
   const result=await createCloudinaryUploadSignature({cloudName:'sample-cloud',apiKey:'sample-key',apiSecret:'test-secret',timestamp:1730000000});
