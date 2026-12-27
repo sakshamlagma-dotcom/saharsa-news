@@ -85,9 +85,10 @@ assert.equal(getElement('#pagination').hidden, true, 'empty news hides paginatio
 const adminHtml = await readFile(new URL('../public/admin.html', import.meta.url), 'utf8');
 const adminScript = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
 const discoveryWorkflow = await readFile(new URL('../.github/workflows/discover.yml', import.meta.url), 'utf8');
-assert.match(discoveryWorkflow, /\.state \| strings/, 'scheduled discovery checks the job result state');
-assert.match(discoveryWorkflow, /\.sourceCount \| numbers/, 'scheduled discovery rejects empty source selection');
-assert.match(discoveryWorkflow, /\.processedSources \| numbers/, 'scheduled discovery requires processed feed counts');
+assert.match(discoveryWorkflow, /HTTP \$\{http_status:-000\}/, 'scheduled discovery reports HTTP and transport failures clearly');
+assert.match(discoveryWorkflow, /\.state \| type == "string"/, 'scheduled discovery validates the job result state');
+assert.match(discoveryWorkflow, /\.sourceCount \| type == "number"/, 'scheduled discovery validates source selection counts');
+assert.match(discoveryWorkflow, /\.processedSources \| type == "number"/, 'scheduled discovery validates processed feed counts');
 assert.match(discoveryWorkflow, /state: \$state, sources: \$source_count, processed: \$processed_sources/, 'scheduled failures report discovery state and source counts');
 for (const field of ['ai-title', 'ai-summary', 'ai-body', 'ai-category', 'ai-location', 'ai-seo-title', 'ai-seo-description', 'ai-verification']) {
   assert.match(adminHtml, new RegExp(`id="${field}"`), `AI review dialog exposes ${field}`);

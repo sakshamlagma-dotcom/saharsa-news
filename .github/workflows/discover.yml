@@ -21,15 +21,26 @@ jobs:
           set -euo pipefail
           test -n "$API_BASE_URL"
           test -n "$AUTOMATION_TOKEN"
-          response="$(curl --fail-with-body --silent --show-error --connect-timeout 30 --max-time 600 --retry 2 --retry-delay 10 --retry-all-errors \
+          response_file="$(mktemp)"
+          trap 'rm -f "$response_file"' EXIT
+          http_status="$(curl --silent --show-error --connect-timeout 30 --max-time 600 --retry 2 --retry-delay 10 --retry-all-errors \
+            --output "$response_file" --write-out '%{http_code}' \
             -X POST "$API_BASE_URL/api/automation/discover" \
             -H "Authorization: Bearer $AUTOMATION_TOKEN" \
             -H 'Content-Type: application/json' \
-            -d '{}')"
-          printf '%s\n' "$response" | jq '{state, added, duplicates, sourceCount, processedSources, errors}'
-          state="$(printf '%s\n' "$response" | jq -er '.state | strings')"
-          source_count="$(printf '%s\n' "$response" | jq -er '.sourceCount | numbers')"
-          processed_sources="$(printf '%s\n' "$response" | jq -er '.processedSources | numbers')"
+            -d '{}' || true)"
+          if [[ ! "$http_status" =~ ^2[0-9][0-9]$ ]]; then
+            echo "RSS discovery endpoint returned HTTP ${http_status:-000}; the request did not complete."
+            exit 1
+          fi
+          if ! jq -e 'type == "object" and (.state | type == "string") and (.sourceCount | type == "number") and (.processedSources | type == "number")' "$response_file" >/dev/null; then
+            echo 'RSS discovery endpoint returned an unexpected response; expected a JSON job result.'
+            exit 1
+          fi
+          jq '{state, added, duplicates, sourceCount, processedSources, errors}' "$response_file"
+          state="$(jq -er '.state' "$response_file")"
+          source_count="$(jq -er '.sourceCount' "$response_file")"
+          processed_sources="$(jq -er '.processedSources' "$response_file")"
           if [[ "$state" != "SUCCEEDED" ]]; then
             echo "RSS discovery did not complete successfully (state: $state, sources: $source_count, processed: $processed_sources)."
             exit 1
