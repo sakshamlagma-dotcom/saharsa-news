@@ -85,6 +85,12 @@ assert.equal(getElement('#pagination').hidden, true, 'empty news hides paginatio
 const adminHtml = await readFile(new URL('../public/admin.html', import.meta.url), 'utf8');
 const adminScript = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
 const discoveryWorkflow = await readFile(new URL('../.github/workflows/discover.yml', import.meta.url), 'utf8');
+assert.match(adminHtml, /<html lang="en">/, 'the newsroom interface is declared in English');
+assert.match(adminHtml, /class="nav-label">All stories/, 'the main newsroom navigation uses clear English labels');
+assert.match(adminHtml, /data-icon="layout-dashboard"/, 'navigation uses consistent inline SVG icons');
+assert.doesNotMatch(adminHtml, /[\u0900-\u097F]/, 'static admin controls contain no Hindi interface text');
+assert.match(adminScript, /function displayLabel\(value\)/, 'Hindi backend categories can be shown as English labels');
+assert.match(adminScript, /value="\$\{escapeHtml\(value\)\}"\>\$\{escapeHtml\(displayLabel\(value\)\)\}/, 'translated category labels retain their original backend values');
 assert.match(discoveryWorkflow, /\.state \| strings/, 'scheduled discovery checks the job result state');
 assert.match(discoveryWorkflow, /\.sourceCount \| numbers/, 'scheduled discovery rejects empty source selection');
 assert.match(discoveryWorkflow, /\.processedSources \| numbers/, 'scheduled discovery requires processed feed counts');
@@ -112,9 +118,9 @@ assert.match(adminScript, /status=APPROVED/, 'select-all scans eligible records 
 assert.match(adminScript, /page \* pageSize|pageSize[\s\S]*scanned < total/, 'select-all continues across result pages');
 assert.match(adminScript, /article\.verified === true/, 'unverified stories are excluded from eligible selection');
 assert.match(adminScript, /for \(let offset = 0; offset < ids\.length; offset \+= 100\)/, 'large publishing selections are safely chunked');
-assert.match(adminScript, /सर्वर से अधूरा या अमान्य परिणाम मिला/, 'missing or malformed per-story results are reported as failures');
-assert.match(adminScript, /result\.error \|\| 'कार्रवाई पूरी नहीं हुई।'/, 'server returns individual bulk failure reasons');
-assert.match(adminScript, /Are you sure you want to publish all selected news\?/, 'bulk publishing asks for explicit confirmation');
+assert.match(adminScript, /The server returned an incomplete result/, 'missing or malformed per-story results are reported as failures');
+assert.match(adminScript, /adminError\(result\.error, 'The action could not be completed\.'/, 'server errors are shown in English with an actionable fallback');
+assert.match(adminScript, /Are you sure you want to publish all selected stories\?/, 'bulk publishing asks for explicit confirmation');
 assert.match(adminScript, /showActionConfirmation/, 'publishing and deletion use an explicit confirmation dialog');
 assert.match(adminScript, /\/api\/auth\/logout/, 'the security lock revokes the active session');
 assert.match(adminScript, /function icon\(name/, 'dashboard actions use inline Lucide-style SVG icons');
@@ -129,7 +135,7 @@ assert.match(adminHtml, /PENDING_REVIEW/, 'manual submissions explain their revi
 assert.match(adminScript, /requiresAdminVerification === true/, 'manual review actions are gated by the Admin role');
 assert.match(adminScript, /data-action="SENSITIVE_VERIFIED"/, 'sensitive manual stories require an explicit second verification action');
 assert.match(adminScript, /sensitiveReviewPending/, 'sensitive manual stories cannot be approved before the second verification');
-assert.match(adminScript, /statusLabels = \{ ACTIVE: 'सक्रिय', DISABLED: 'बंद', FAILED: 'त्रुटि', BLOCKED: 'अवरुद्ध', UNVERIFIED: 'सत्यापन बाकी' \}/, 'RSS status rendering distinguishes active, disabled, failed, blocked and unverified feeds');
-assert.match(adminScript, /source\.lastErrorCode[\s\S]*अंतिम सफल fetch:[\s\S]*पिछली जाँच:/, 'RSS source rows show last success, last attempt and classified errors');
+assert.match(adminScript, /statusLabels = \{ ACTIVE: 'Active', DISABLED: 'Disabled', FAILED: 'Failed', BLOCKED: 'Blocked', UNVERIFIED: 'Not checked' \}/, 'RSS status rendering distinguishes active, disabled, failed, blocked and unchecked feeds');
+assert.match(adminScript, /source\.lastErrorCode[\s\S]*Last success:[\s\S]*Last checked:/, 'RSS source rows show last success, last attempt and classified errors');
 
 console.log('Frontend tests passed: public-news retry and empty state, reporter submission fields, RSS status rendering, AI review, publishing selection, and security controls.');

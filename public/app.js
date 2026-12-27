@@ -13,10 +13,19 @@ let storyPage = 1;
 let storyTotal = 0;
 const storyPageSize = 100;
 const iconPaths = {
+  'alert-circle': '<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>',
+  'cloud': '<path d="M20 16.2A4.5 4.5 0 0 0 18.5 7.4 6 6 0 0 0 7 8.5a4 4 0 0 0 .5 7.9H20Z"/>',
+  'pause': '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>',
+  'play': '<path d="m7 4 14 8-14 8V4Z"/>',
   'check-square': '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="m9 12 2 2 4-4"/>',
   'check-circle': '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="m9 11 3 3L22 4"/>',
   'clock': '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
   'file-text': '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"/><path d="M14 2v6h6M8 13h8M8 17h8"/>',
+  'external-link': '<path d="M15 3h6v6M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  'plug-zap': '<path d="M12 22v-5M9 8V2M15 8V2M5 8h14v4a7 7 0 0 1-14 0V8Z"/><path d="m13 12-2 3h3l-2 3"/>',
+  'rss': '<path d="M5 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/><path d="M3 10a11 11 0 0 1 11 11M3 4a17 17 0 0 1 17 17"/>',
+  'share-2': '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 10.5 6.8-4M8.6 13.5l6.8 4"/>',
+  'sparkles': '<path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3Z"/><path d="m19 14 1.1 2.9L23 18l-2.9 1.1L19 22l-1.1-2.9L15 18l2.9-1.1L19 14ZM5 2l.8 2.2L8 5l-2.2.8L5 8l-.8-2.2L2 5l2.2-.8L5 2Z"/>',
   'globe': '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
   'layout-dashboard': '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>',
   'lock-keyhole': '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/><circle cx="12" cy="16" r="1"/><path d="M12 17v2"/>',
@@ -29,6 +38,7 @@ const iconPaths = {
   'settings': '<circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.7 1l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.7-1l-1.7.7-1.4-2.4 1.4-1.1a8 8 0 0 1 0-2l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.7-1l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.7 1l1.7-.7 1.4 2.4-1.4 1.1a8 8 0 0 1 0 2Z"/>',
   'shield-check': '<path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11"/><path d="m9 12 2 2 4-4"/>',
   'trash-2': '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="m19 6-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/>',
+  'user-plus': '<path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="10" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/>',
   'x-circle': '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6M9 9l6 6"/>'
 };
 
@@ -50,6 +60,22 @@ function toast(message) {
 
 function escapeHtml(value = '') {
   return String(value).replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]));
+}
+
+const categoryLabels = {
+  'सहरसा': 'Saharsa', 'राजनीति': 'Politics', 'अपराध': 'Crime', 'शिक्षा': 'Education',
+  'रोजगार': 'Jobs', 'स्वास्थ्य': 'Health', 'खेल': 'Sports', 'व्यापार': 'Business',
+  'गांव की खबरें': 'Village news', 'सरकारी योजनाएं': 'Government schemes',
+  'बिहार': 'Bihar', 'देश': 'National', 'मौसम': 'Weather', 'अन्य': 'Other'
+};
+
+function displayLabel(value) {
+  return categoryLabels[String(value)] || String(value ?? '');
+}
+
+function adminError(value, fallback) {
+  const message = String(value || '');
+  return message && !/[\u0900-\u097F]/.test(message) ? message : fallback;
 }
 
 function safeExternalUrl(value) {
@@ -93,13 +119,13 @@ function updateImagePreview(urlInput, fileInput, preview) {
   }
   if (file) preview.dataset.objectUrl = source;
   const image = new Image();
-  image.alt = 'फीचर इमेज प्रिव्यू';
+  image.alt = 'Feature image preview';
   image.addEventListener('error', () => {
     const objectUrl = preview.dataset.objectUrl;
     if (objectUrl) URL.revokeObjectURL(objectUrl);
     delete preview.dataset.objectUrl;
     const message = document.createElement('p');
-    message.textContent = 'इस इमेज का प्रिव्यू लोड नहीं हो सका।';
+    message.textContent = 'The image preview could not be loaded.';
     preview.replaceChildren(message);
   }, { once: true });
   image.src = source;
@@ -110,7 +136,7 @@ function updateImagePreview(urlInput, fileInput, preview) {
 async function uploadImageToCloudinary(file) {
   const signedResponse = await fetch('/api/media/sign', { method: 'POST' });
   const signature = await signedResponse.json();
-  if (!signedResponse.ok) throw new Error(signature.error || 'Cloudinary upload अभी उपलब्ध नहीं है।');
+  if (!signedResponse.ok) throw new Error(adminError(signature.error, 'Cloudinary upload is not available right now.'));
   const uploadData = new FormData();
   uploadData.set('file', file);
   uploadData.set('api_key', signature.apiKey);
@@ -119,16 +145,16 @@ async function uploadImageToCloudinary(file) {
   uploadData.set('signature', signature.signature);
   const response = await fetch(`https://api.cloudinary.com/v1_1/${signature.cloudName}/image/upload`, { method: 'POST', body: uploadData });
   const asset = await response.json();
-  if (!response.ok) throw new Error(asset.error?.message || 'Cloudinary upload विफल हुआ।');
+  if (!response.ok) throw new Error(adminError(asset.error?.message, 'Cloudinary upload failed.'));
   const imageUrl = safeImageUrl(asset.secure_url);
-  if (!imageUrl) throw new Error('Cloudinary ने मान्य HTTPS इमेज URL नहीं लौटाया।');
+  if (!imageUrl) throw new Error('Cloudinary did not return a valid HTTPS image URL.');
   return imageUrl;
 }
 
 function formatDate(value) {
-  if (!value) return 'अभी तक नहीं';
+  if (!value) return 'Not checked yet';
   const date = new Date(value);
-  return Number.isFinite(date.getTime()) ? date.toLocaleString('hi-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'अज्ञात';
+  return Number.isFinite(date.getTime()) ? date.toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'Unknown';
 }
 
 function renderStories() {
@@ -151,7 +177,7 @@ function renderStories() {
   $('#published-count').textContent = Number(inboxCounts.published ?? stories.filter(story => story.status === 'published').length);
   const moreStories = $('#load-more-stories');
   moreStories.hidden = stories.length >= storyTotal;
-  moreStories.textContent = `${Math.max(0, storyTotal - stories.length)} और खबरें लोड करें`;
+  moreStories.textContent = `Load ${Math.max(0, storyTotal - stories.length)} more stories`;
 
   const shown = storyFilter === 'all' ? stories : stories.filter(story => {
     if (storyFilter === 'draft') return ['draft', 'verified'].includes(story.status);
@@ -160,23 +186,23 @@ function renderStories() {
   });
   $('#story-list').innerHTML = shown.length ? shown.map(story => {
     const sourceLink = safeExternalUrl(story.sourceUrl);
-    const statusLabel = { review: 'समीक्षा बाकी', draft: 'ड्राफ्ट', verified: 'सत्यापित', approved: 'स्वीकृत', published: 'प्रकाशित', rejected: 'अस्वीकृत' }[story.status] || 'समीक्षा बाकी';
+    const statusLabel = { review: 'Needs review', draft: 'Draft', verified: 'Verified', approved: 'Approved', published: 'Published', rejected: 'Rejected' }[story.status] || 'Needs review';
     const controls = [];
     const manualReview = story.requiresAdminVerification === true;
     const canReview = !manualReview || canAdminReview;
-    if (canManage && ['draft', 'review', 'verified'].includes(story.status)) controls.push(`<button class="mini-btn" data-action="ai" data-id="${escapeHtml(story.id)}">✳ AI मसौदा</button>`);
-    if (canManage && canReview && ['draft', 'review'].includes(story.status)) controls.push(`<button class="mini-btn ok" data-action="VERIFIED" data-id="${escapeHtml(story.id)}">${icon('shield-check')} सत्यापित</button>`);
+    if (canManage && ['draft', 'review', 'verified'].includes(story.status)) controls.push(`<button class="mini-btn" data-action="ai" data-id="${escapeHtml(story.id)}">${icon('sparkles')} AI draft</button>`);
+    if (canManage && canReview && ['draft', 'review'].includes(story.status)) controls.push(`<button class="mini-btn ok" data-action="VERIFIED" data-id="${escapeHtml(story.id)}">${icon('shield-check')} Verify</button>`);
     const sensitiveReviewPending = manualReview && story.sensitiveReviewRequired && !story.sensitiveVerified;
-    if (canManage && canReview && story.status === 'verified' && sensitiveReviewPending) controls.push(`<button class="mini-btn ok" data-action="SENSITIVE_VERIFIED" data-id="${escapeHtml(story.id)}">${icon('shield-check')} अतिरिक्त सत्यापन</button>`);
-    if (canManage && canReview && ['draft', 'review', 'verified'].includes(story.status) && (!manualReview || story.status === 'verified') && !sensitiveReviewPending) controls.push(`<button class="mini-btn ok" data-action="APPROVED" data-id="${escapeHtml(story.id)}">${icon('check-circle')} स्वीकृत करें</button>`);
-    if (canManage && ['review', 'draft', 'verified'].includes(story.status)) controls.push(`<button class="mini-btn reject-btn" data-action="REJECTED" data-id="${escapeHtml(story.id)}">${icon('x-circle')} अस्वीकार</button>`);
-    if (canManage && story.status !== 'published' && story.status !== 'rejected') controls.push(`<button class="mini-btn" data-action="edit-story" data-id="${escapeHtml(story.id)}">${icon('pencil')} संपादित करें</button>`);
-    if (canManage && story.status === 'approved') controls.push(`<button class="mini-btn publish-btn" data-action="PUBLISHED" data-id="${escapeHtml(story.id)}">${icon('send')} प्रकाशित करें</button>`);
-    if (canManage) controls.push(`<button class="mini-btn delete-btn" data-action="delete" data-id="${escapeHtml(story.id)}">${icon('trash-2')} हटाएं</button>`);
+    if (canManage && canReview && story.status === 'verified' && sensitiveReviewPending) controls.push(`<button class="mini-btn ok" data-action="SENSITIVE_VERIFIED" data-id="${escapeHtml(story.id)}">${icon('shield-check')} Extra verification</button>`);
+    if (canManage && canReview && ['draft', 'review', 'verified'].includes(story.status) && (!manualReview || story.status === 'verified') && !sensitiveReviewPending) controls.push(`<button class="mini-btn ok" data-action="APPROVED" data-id="${escapeHtml(story.id)}">${icon('check-circle')} Approve</button>`);
+    if (canManage && ['review', 'draft', 'verified'].includes(story.status)) controls.push(`<button class="mini-btn reject-btn" data-action="REJECTED" data-id="${escapeHtml(story.id)}">${icon('x-circle')} Reject</button>`);
+    if (canManage && story.status !== 'published' && story.status !== 'rejected') controls.push(`<button class="mini-btn" data-action="edit-story" data-id="${escapeHtml(story.id)}">${icon('pencil')} Edit</button>`);
+    if (canManage && story.status === 'approved') controls.push(`<button class="mini-btn publish-btn" data-action="PUBLISHED" data-id="${escapeHtml(story.id)}">${icon('send')} Publish</button>`);
+    if (canManage) controls.push(`<button class="mini-btn delete-btn" data-action="delete" data-id="${escapeHtml(story.id)}">${icon('trash-2')} Delete</button>`);
     const badgeClass = story.status === 'published' ? 'published' : story.status === 'approved' ? 'approved' : story.status === 'verified' ? 'verified' : story.status === 'rejected' ? 'rejected' : story.status === 'draft' ? 'draft' : 'review';
-    const selection = canManage ? `<label class="story-select"><input type="checkbox" data-select-story="${escapeHtml(story.id)}" ${selectedStoryIds.has(story.id) ? 'checked' : ''} aria-label="खबर चुनें: ${escapeHtml(story.title)}"></label>` : '';
-    return `<article class="story ${selectedStoryIds.has(story.id) ? 'selected' : ''}">${selection}<div class="story-content"><div class="story-top"><div><h3>${escapeHtml(story.title)}</h3><p>${escapeHtml(story.summary || story.body || '')}</p></div><span class="badge ${badgeClass}">${story.status === 'published' ? icon('globe', 13) : story.status === 'review' ? icon('clock', 13) : ''}${statusLabel}</span></div><div class="story-meta"><span>${escapeHtml(story.sourceName || 'न्यूज़रूम')}</span><span class="sep">•</span><span>${escapeHtml(story.region || story.location || 'क्षेत्र नहीं दिया')}</span><span class="sep">•</span><span>${formatDate(story.discoveredAt || story.createdAt)}</span>${story.sourcePublishedAt ? `<span class="sep">•</span><span>स्रोत तारीख ${formatDate(story.sourcePublishedAt)}</span>` : ''}${sensitiveReviewPending ? '<span class="badge review">अतिरिक्त सत्यापन बाकी</span>' : ''}</div><div class="story-actions">${sourceLink ? `<a class="mini-btn" href="${escapeHtml(sourceLink)}" target="_blank" rel="noopener noreferrer">मूल खबर खोलें ↗</a>` : ''}${controls.join('')}</div></div></article>`;
-  }).join('') : '<div class="empty"><div class="empty-icon">▤</div>अभी यहाँ कोई खबर नहीं है।<br>सुपर एडमिन RSS source जोड़ सकता है।</div>';
+    const selection = canManage ? `<label class="story-select"><input type="checkbox" data-select-story="${escapeHtml(story.id)}" ${selectedStoryIds.has(story.id) ? 'checked' : ''} aria-label="Select story: ${escapeHtml(story.title)}"></label>` : '';
+    return `<article class="story ${selectedStoryIds.has(story.id) ? 'selected' : ''}">${selection}<div class="story-content"><div class="story-top"><div><h3>${escapeHtml(story.title)}</h3><p>${escapeHtml(story.summary || story.body || '')}</p></div><span class="badge ${badgeClass}">${story.status === 'published' ? icon('globe', 13) : story.status === 'review' ? icon('clock', 13) : ''}${statusLabel}</span></div><div class="story-meta"><span>${escapeHtml(story.sourceName || 'Newsroom')}</span><span class="sep">•</span><span>${escapeHtml(story.region || story.location || 'Location not provided')}</span><span class="sep">•</span><span>${formatDate(story.discoveredAt || story.createdAt)}</span>${story.sourcePublishedAt ? `<span class="sep">•</span><span>Source date ${formatDate(story.sourcePublishedAt)}</span>` : ''}${sensitiveReviewPending ? '<span class="badge review">Extra verification needed</span>' : ''}</div><div class="story-actions">${sourceLink ? `<a class="mini-btn" href="${escapeHtml(sourceLink)}" target="_blank" rel="noopener noreferrer">${icon('external-link')} Open source</a>` : ''}${controls.join('')}</div></div></article>`;
+  }).join('') : `<div class="empty"><span class="empty-icon">${icon('newspaper', 24)}</span><strong>No stories here yet</strong><span>New stories and checked RSS items will appear in this inbox.</span></div>`;
   renderSelectionControls(shown);
 }
 
@@ -193,15 +219,15 @@ function renderSelectionControls(shown) {
   const selectAll = $('#select-all-stories');
   selectAll.checked = shown.length > 0 && shown.every(story => selectedStoryIds.has(story.id));
   selectAll.indeterminate = shown.some(story => selectedStoryIds.has(story.id)) && !selectAll.checked;
-  $('#selection-count').textContent = `${selected.length} चुनीं · ${eligibleCount} पात्र · ${ineligibleCount} अपात्र`;
+  $('#selection-count').textContent = `${selected.length} selected · ${eligibleCount} eligible · ${ineligibleCount} not ready`;
   $('#deselect-all').disabled = !selected.length;
   $('#bulk-selected-count').textContent = selected.length;
-  $('#bulk-eligible-count').textContent = `${eligibleCount} पात्र`;
+  $('#bulk-eligible-count').textContent = `${eligibleCount} eligible`;
   $('#bulk-action-bar').hidden = !selected.length;
   $('#bulk-publish').disabled = !eligibleCount;
   $('#bulk-publish').title = eligibleCount
-    ? `${eligibleCount} सत्यापित और स्वीकृत खबरें प्रकाशित करें`
-    : 'प्रकाशित करने के लिए कोई सत्यापित और स्वीकृत खबर नहीं चुनी गई';
+    ? `Publish ${eligibleCount} verified and approved stories`
+    : 'Select verified and approved stories to publish';
 }
 
 function isPublishEligible(story) {
@@ -220,14 +246,14 @@ function renderSecurityState(user) {
   panel.classList.toggle('unlocked', unlocked);
   panel.classList.toggle('locked', !unlocked);
   $('#security-icon').innerHTML = icon(unlocked ? 'lock-keyhole-open' : 'lock-keyhole', 23);
-  $('#security-title').textContent = unlocked ? 'डैशबोर्ड अनलॉक है' : 'डैशबोर्ड लॉक है';
+  $('#security-title').textContent = unlocked ? 'Dashboard is unlocked' : 'Dashboard is locked';
   $('#security-copy').textContent = unlocked
     ? `${user.email} · ${user.role.replaceAll('_', ' ')}`
-    : 'प्रकाशन और संपादन के लिए लॉगिन करें।';
-  $('#security-state').textContent = unlocked ? 'सुरक्षित सत्र' : 'लॉक्ड';
+    : 'Sign in to review and publish stories.';
+  $('#security-state').textContent = unlocked ? 'Secure session' : 'Locked';
   const lockButton = $('#dashboard-lock');
   lockButton.hidden = !unlocked;
-  lockButton.innerHTML = `${icon('lock-keyhole')} डैशबोर्ड लॉक करें`;
+  lockButton.innerHTML = `${icon('lock-keyhole')} Lock dashboard`;
 }
 
 function showActionConfirmation({ title, message, confirmLabel, danger = false, iconName = 'shield-check', metrics = null }) {
@@ -269,15 +295,15 @@ async function runBulkAction(action) {
   const eligibleCount = selected.filter(isPublishEligible).length;
   const ineligibleCount = selected.length - eligibleCount;
   if (!deleting && !eligibleCount) {
-    toast('प्रकाशित करने के लिए कोई सत्यापित और स्वीकृत खबर नहीं चुनी गई।');
+    toast('Select verified and approved stories to publish.');
     return;
   }
   const confirmed = await showActionConfirmation({
-    title: deleting ? 'चुनी खबरें हटाएं?' : 'Publish all selected news?',
+    title: deleting ? 'Delete selected stories?' : 'Publish all selected stories?',
     message: deleting
-      ? `${ids.length} खबरें स्थायी रूप से हटेंगी। यह कार्रवाई वापस नहीं की जा सकती।`
-      : 'Are you sure you want to publish all selected news?',
-    confirmLabel: deleting ? 'हटाएं' : 'Confirm Publish',
+      ? `${ids.length} stories will be permanently deleted. This action cannot be undone.`
+      : 'Are you sure you want to publish all selected stories?',
+    confirmLabel: deleting ? 'Delete stories' : 'Publish stories',
     danger: deleting,
     iconName: deleting ? 'trash-2' : 'globe',
     metrics: deleting ? null : [
@@ -305,7 +331,7 @@ async function runBulkAction(action) {
   const results = [];
   const progress = $('#bulk-progress');
   progress.hidden = false;
-  $('#bulk-progress-label').textContent = deleting ? 'खबरें हटाई जा रही हैं…' : 'खबरें प्रकाशित हो रही हैं…';
+  $('#bulk-progress-label').textContent = deleting ? 'Deleting stories…' : 'Publishing stories…';
   $('#bulk-progress-count').textContent = `0 / ${ids.length}`;
   $('#bulk-progress-fill').style.width = '0%';
   $('#bulk-progress-fill').setAttribute('aria-valuemax', String(ids.length));
@@ -321,9 +347,9 @@ async function runBulkAction(action) {
         let result;
         try { result = await response.json(); } catch { result = null; }
         if (!response.ok) {
-          results.push(...batch.map(id => ({ id, status: 'FAILED', error: result?.error || 'अनुरोध पूरा नहीं हुआ।' })));
+          results.push(...batch.map(id => ({ id, status: 'FAILED', error: adminError(result?.error, 'The request could not be completed.') })));
         } else if (!Array.isArray(result?.results)) {
-          results.push(...batch.map(id => ({ id, status: 'FAILED', error: 'सर्वर से अमान्य परिणाम मिला; खबर की स्थिति फिर जाँचें।' })));
+          results.push(...batch.map(id => ({ id, status: 'FAILED', error: 'The server returned an invalid result. Check the story status and try again.' })));
         } else {
           const batchResults = new Map(result.results
             .filter(item => item && typeof item.id === 'string' && batch.includes(item.id))
@@ -333,11 +359,11 @@ async function runBulkAction(action) {
             const item = batchResults.get(id);
             results.push(item && (item.status === 'FAILED' || item.status === successStatus)
               ? item
-              : { id, status: 'FAILED', error: 'सर्वर से अधूरा या अमान्य परिणाम मिला; खबर की स्थिति फिर जाँचें।' });
+              : { id, status: 'FAILED', error: 'The server returned an incomplete result. Check the story status and try again.' });
           }
         }
       } catch {
-        results.push(...batch.map(id => ({ id, status: 'FAILED', error: 'नेटवर्क त्रुटि; खबर की स्थिति फिर जाँचें।' })));
+        results.push(...batch.map(id => ({ id, status: 'FAILED', error: 'Network error. Check the story status and try again.' })));
       }
       const completed = Math.min(offset + batch.length, ids.length);
       $('#bulk-progress-count').textContent = `${completed} / ${ids.length}`;
@@ -354,12 +380,12 @@ async function runBulkAction(action) {
     }
     const successCount = results.filter(result => result.status !== 'FAILED').length;
     const failedCount = results.length - successCount;
-    toast(failedCount ? `${successCount} पूरी · ${failedCount} विफल।` : deleting ? `${successCount} खबरें हटाई गईं।` : `${successCount} खबरें प्रकाशित हुईं।`);
+    toast(failedCount ? `${successCount} completed · ${failedCount} failed.` : deleting ? `${successCount} stories deleted.` : `${successCount} stories published.`);
     try { await load(); }
-    catch { toast('कार्रवाई पूरी हुई, लेकिन सूची रिफ्रेश नहीं हो सकी।'); }
+    catch { toast('The action completed, but the inbox could not refresh.'); }
     showBulkActionResults(results, previousSelection, successCount, failedCount);
   } catch (error) {
-    toast(error.message || 'Bulk कार्रवाई में त्रुटि हुई।');
+    toast(adminError(error.message, 'The bulk action could not be completed.'));
   } finally {
     progress.hidden = true;
     button.classList.remove('is-loading');
@@ -375,11 +401,11 @@ function showBulkActionResults(results, selected, successCount, failedCount) {
   resultIcon.innerHTML = icon(failedCount ? 'x-circle' : 'check-circle', 22);
   resultIcon.classList.toggle('has-failures', failedCount > 0);
   resultIcon.classList.toggle('success', failedCount === 0);
-  $('#bulk-results-summary').textContent = `${successCount} सफल · ${failedCount} विफल`;
+  $('#bulk-results-summary').textContent = `${successCount} successful · ${failedCount} failed`;
   const failures = results.filter(result => result.status === 'FAILED');
   $('#bulk-results-list').innerHTML = failures.length
-    ? failures.map(result => `<li class="failure"><strong>${escapeHtml(selected.get(result.id)?.title || result.id)}</strong><span>${escapeHtml(result.error || 'कार्रवाई पूरी नहीं हुई।')}</span></li>`).join('')
-    : '<li class="success">सभी चुनी गई खबरों पर कार्रवाई पूरी हुई।</li>';
+    ? failures.map(result => `<li class="failure"><strong>${escapeHtml(selected.get(result.id)?.title || result.id)}</strong><span>${escapeHtml(adminError(result.error, 'The action could not be completed.'))}</span></li>`).join('')
+    : '<li class="success">The action completed for every selected story.</li>';
   dialog.showModal();
 }
 
@@ -401,7 +427,7 @@ async function selectAllEligibleStories() {
   fill.setAttribute('aria-valuemax', '100');
   fill.setAttribute('aria-valuenow', '0');
   fill.style.width = '0%';
-  $('#selection-scan-label').textContent = 'सभी पेजों में पात्र खबरें खोज रहे हैं…';
+  $('#selection-scan-label').textContent = 'Checking every page for stories eligible to publish…';
   const eligible = new Map();
   try {
     const pageSize = 100;
@@ -410,7 +436,7 @@ async function selectAllEligibleStories() {
     for (let page = 1; page === 1 || scanned < total; page++) {
       const response = await fetch(`/api/articles?page=${page}&limit=${pageSize}&status=APPROVED`);
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || 'खबरों की सूची लोड नहीं हो सकी।');
+      if (!response.ok) throw new Error(adminError(result.error, 'The story list could not be loaded.'));
       total = Number(result.total) || 0;
       for (const article of result.items) {
         scanned++;
@@ -423,7 +449,7 @@ async function selectAllEligibleStories() {
       const progressPercent = total ? Math.min(100, Math.round(scanned / total * 100)) : 100;
       fill.style.width = `${progressPercent}%`;
       fill.setAttribute('aria-valuenow', String(progressPercent));
-      $('#selection-scan-label').textContent = `${scanned} / ${total} खबरें जाँचीं`;
+      $('#selection-scan-label').textContent = `Checked ${scanned} of ${total} stories`;
       if (!result.items.length) break;
     }
     selectedStoryIds.clear();
@@ -436,9 +462,9 @@ async function selectAllEligibleStories() {
       if (eligible.has(story.id)) selectedStoryRecords.set(story.id, story);
     }
     renderStories();
-    toast(`${eligible.size} सत्यापित और स्वीकृत खबरें चुनी गईं।`);
+    toast(`${eligible.size} verified and approved stories selected.`);
   } catch (error) {
-    toast(error.message || 'पात्र खबरें चुनते समय त्रुटि हुई।');
+    toast(adminError(error.message, 'Eligible stories could not be selected.'));
   } finally {
     progress.hidden = true;
     button.disabled = false;
@@ -456,7 +482,7 @@ document.querySelectorAll('.icon-slot[data-icon]').forEach(element => {
 
 function populateSelect(select, values, selected = '') {
   if (!select) return;
-  select.innerHTML = values.map(value => `<option value="${escapeHtml(value)}">${escapeHtml(value)}</option>`).join('');
+  select.innerHTML = values.map(value => `<option value="${escapeHtml(value)}">${escapeHtml(displayLabel(value))}</option>`).join('');
   if (values.includes(selected)) select.value = selected;
 }
 
@@ -487,8 +513,8 @@ function showAiDraft(record) {
   $('#ai-seo-description').value = draft.seoDescription || '';
   $('#ai-verification').value = (draft.needsVerification || []).join('\n');
   $('#ai-facts').textContent = draft.needsVerification?.length
-    ? 'सत्यापन जरूरी: ' + draft.needsVerification.join(' · ')
-    : 'Model ने अतिरिक्त तथ्य नहीं बताए; फिर भी हर तथ्य मूल स्रोत से जाँचें।';
+    ? 'Needs verification: ' + draft.needsVerification.join(' · ')
+    : 'The model did not list extra facts. Check every detail against the original source.';
   const canApprove = ['SUPER_ADMIN', 'ADMIN'].includes(currentUser?.role);
   $('#ai-approve').hidden = !canApprove;
   $('#ai-reject').hidden = !canApprove;
@@ -504,10 +530,10 @@ async function saveAiDraft({ quiet = false } = {}) {
   });
   const data = await response.json();
   if (!response.ok) {
-    toast(data.error || 'AI draft सहेजा नहीं गया।');
+    toast(adminError(data.error, 'The AI draft could not be saved.'));
     return false;
   }
-  if (!quiet) toast('AI draft सहेजा गया; यह अभी प्रकाशित नहीं है।');
+  if (!quiet) toast('AI draft saved. It has not been published.');
   return true;
 }
 
@@ -516,8 +542,8 @@ async function openAiDraft(articleId) {
   if (response.status === 404) response = await fetch(`/api/ai/draft/${articleId}`, { method: 'POST' });
   const data = await response.json();
   if (!response.ok) {
-    const retry = data.retryAfter ? ` ${data.retryAfter} सेकंड बाद पुनः प्रयास करें।` : '';
-    throw new Error((data.error || 'AI draft नहीं बन पाया।') + retry);
+    const retry = data.retryAfter ? ` Try again in ${data.retryAfter} seconds.` : '';
+    throw new Error(adminError(data.error, 'The AI draft could not be created.') + retry);
   }
   showAiDraft(data);
 }
@@ -526,35 +552,36 @@ function renderSources(sources, config) {
   const active = sources.filter(source => source.status === 'ACTIVE').length;
   const blocked = sources.filter(source => source.status === 'BLOCKED').length;
   $('#source-count').innerHTML = `${[active > 0, config.integrations.ai, config.integrations.facebook, config.integrations.instagram, config.integrations.cloudinary].filter(Boolean).length}<span class="unit"> / 5</span>`;
-  $('#rss-status').textContent = active ? `${active} सक्रिय · ${blocked} अवरुद्ध` : blocked ? `${blocked} अवरुद्ध` : 'कोई सक्रिय feed नहीं';
+  $('#rss-status').textContent = active ? `${active} active · ${blocked} blocked` : blocked ? `${blocked} blocked` : 'No active feeds';
   $('#rss-status').classList.toggle('off', !active);
-  $('#ai-status').textContent = config.integrations.ai ? 'जुड़ा हुआ' : 'सेटअप बाकी';
+  $('#ai-status').textContent = config.integrations.ai ? 'Connected' : 'Not configured';
   $('#ai-status').classList.toggle('off', !config.integrations.ai);
-  $('#cloud-status').textContent = config.integrations.cloudinary ? 'जुड़ा हुआ' : 'सेटअप बाकी';
+  $('#cloud-status').textContent = config.integrations.cloudinary ? 'Connected' : 'Not configured';
   $('#cloud-status').classList.toggle('off', !config.integrations.cloudinary);
-  $('#meta-status').textContent = config.integrations.facebook || config.integrations.instagram ? 'जुड़ा हुआ' : 'सेटअप बाकी';
+  $('#meta-status').textContent = config.integrations.facebook || config.integrations.instagram ? 'Connected' : 'Not configured';
   $('#meta-status').classList.toggle('off', !config.integrations.facebook && !config.integrations.instagram);
-  $('#locations').innerHTML = config.locations.map(location => `<span>${escapeHtml(location)}</span>`).join('');
-  const statusLabels = { ACTIVE: 'सक्रिय', DISABLED: 'बंद', FAILED: 'त्रुटि', BLOCKED: 'अवरुद्ध', UNVERIFIED: 'सत्यापन बाकी' };
+  $('#locations').innerHTML = config.locations.map(location => `<span>${escapeHtml(displayLabel(location))}</span>`).join('');
+  const statusLabels = { ACTIVE: 'Active', DISABLED: 'Disabled', FAILED: 'Failed', BLOCKED: 'Blocked', UNVERIFIED: 'Not checked' };
   $('#source-list').innerHTML = sources.length ? sources.map(source => {
     const status = source.status || (source.enabled ? 'UNVERIFIED' : 'DISABLED');
     const statusClass = status === 'ACTIVE' ? '' : status === 'BLOCKED' ? 'blocked' : status === 'FAILED' ? 'failed' : 'off';
     const lastErrorCode = source.lastErrorCode ? ` · ${escapeHtml(source.lastErrorCode)}` : '';
-    return `<div class="source-list-row source-managed"><div class="source-managed-main"><span class="source-title">${escapeHtml(source.name)}</span><small>${escapeHtml(source.category)} · ${escapeHtml(source.region)}</small><small>अंतिम सफल fetch: ${formatDate(source.lastSuccess)} · पिछली जाँच: ${formatDate(source.lastFetched)} · मिले: ${Number(source.discoveredCount) || 0}</small>${source.lastError ? `<small class="source-error">त्रुटि${lastErrorCode}: ${escapeHtml(source.lastError)}</small>` : ''}</div><span class="status-pill ${statusClass}">${statusLabels[status] || 'सत्यापन बाकी'}</span><div class="source-buttons"><button class="mini-btn" data-source-action="test" data-source-id="${escapeHtml(source.id)}">टेस्ट</button><button class="mini-btn" data-source-action="edit" data-source-id="${escapeHtml(source.id)}">एडिट</button><button class="mini-btn" data-source-action="toggle" data-enabled="${source.enabled}" data-source-id="${escapeHtml(source.id)}">${source.enabled ? 'बंद करें' : 'चालू करें'}</button><button class="mini-btn" data-source-action="delete" data-source-id="${escapeHtml(source.id)}">हटाएं</button></div></div>`;
-  }).join('') : '<div class="empty source-empty">अभी कोई RSS feed जोड़ा नहीं गया है। पहले किसी वास्तविक और उपलब्ध RSS/Atom URL को जाँचकर जोड़ें।</div>';
+    const safeError = source.lastError ? adminError(source.lastError, 'The last feed check failed. Open the publisher feed and review its access policy.') : '';
+    return `<div class="source-list-row source-managed"><div class="source-managed-main"><span class="source-title">${escapeHtml(source.name)}</span><small>${escapeHtml(displayLabel(source.category))} · ${escapeHtml(displayLabel(source.region))}</small><small>Last success: ${formatDate(source.lastSuccess)} · Last checked: ${formatDate(source.lastFetched)} · Articles found: ${Number(source.discoveredCount) || 0}</small>${safeError ? `<small class="source-error">Last error${lastErrorCode}: ${escapeHtml(safeError)}</small>` : ''}</div><span class="status-pill ${statusClass}">${statusLabels[status] || 'Not checked'}</span><div class="source-buttons"><button class="mini-btn" data-source-action="test" data-source-id="${escapeHtml(source.id)}">${icon('refresh-cw')} Check</button><button class="mini-btn" data-source-action="edit" data-source-id="${escapeHtml(source.id)}">${icon('pencil')} Edit</button><button class="mini-btn" data-source-action="toggle" data-enabled="${source.enabled}" data-source-id="${escapeHtml(source.id)}">${icon(source.enabled ? 'x-circle' : 'check-circle')} ${source.enabled ? 'Disable' : 'Enable'}</button><button class="mini-btn delete-btn" data-source-action="delete" data-source-id="${escapeHtml(source.id)}">${icon('trash-2')} Delete</button></div></div>`;
+  }).join('') : `<div class="empty source-empty"><span class="empty-icon">${icon('rss', 22)}</span><strong>No RSS feeds added</strong><span>Check a real, accessible RSS or Atom feed before adding it.</span></div>`;
 }
 
 function renderAutomation(automation) {
   const ready = automation.schedulerReady;
   const enabled = automation.enabled;
   const state = $('#automation-state');
-  state.textContent = !ready ? 'Token सेटअप बाकी' : enabled ? 'सक्रिय' : 'रुका हुआ';
+  state.textContent = !ready ? 'Token not configured' : enabled ? 'Active' : 'Paused';
   state.classList.toggle('off', !ready || !enabled);
-  $('#automation-info').textContent = `${automation.interval} · पिछला रन ${formatDate(automation.lastRunAt)} · ${automation.jobs.length} हाल के jobs`;
+  $('#automation-info').textContent = `${automation.interval} · Last run ${formatDate(automation.lastRunAt)} · ${automation.jobs.length} recent jobs`;
   const button = $('#automation-toggle');
   button.disabled = !ready;
-  button.textContent = enabled ? 'Automation रोकें' : 'Automation चालू करें';
-  $('#automation-jobs').innerHTML = automation.jobs.length ? automation.jobs.slice(0, 4).map(job => `<div class="automation-job"><span>${formatDate(job.startedAt || job.createdAt)}</span><b>${escapeHtml(job.state)} · ${Number(job.added) || 0} नई</b></div>`).join('') : '<div class="automation-job"><span>अभी कोई run नहीं</span><b>—</b></div>';
+  button.innerHTML = `${icon(enabled ? 'pause' : 'play')} ${enabled ? 'Pause discovery' : 'Start discovery'}`;
+  $('#automation-jobs').innerHTML = automation.jobs.length ? automation.jobs.slice(0, 4).map(job => `<div class="automation-job"><span>${formatDate(job.startedAt || job.createdAt)}</span><b>${escapeHtml(job.state)} · ${Number(job.added) || 0} new</b></div>`).join('') : '<div class="automation-job"><span>No runs yet</span><b>—</b></div>';
 }
 
 async function showAuth() {
@@ -572,9 +599,9 @@ async function showAuth() {
   isSuperAdmin = false;
   renderSecurityState(null);
   isSetup = data.setupRequired;
-  $('#auth-title').textContent = isSetup ? 'पहला Admin बनाएं' : 'संपादक लॉगिन';
-  $('#auth-copy').textContent = isSetup ? 'यह account newsroom का SUPER_ADMIN होगा।' : 'डैशबोर्ड खोलने के लिए साइन इन करें।';
-  $('#auth-submit').textContent = isSetup ? 'Admin account बनाएं' : 'लॉगिन';
+  $('#auth-title').textContent = isSetup ? 'Create the first admin' : 'Editor sign in';
+  $('#auth-copy').textContent = isSetup ? 'This account will be the newsroom super admin.' : 'Sign in to open the newsroom dashboard.';
+  $('#auth-submit').innerHTML = `${icon(isSetup ? 'user-plus' : 'lock-keyhole')} ${isSetup ? 'Create admin account' : 'Sign in'}`;
   $('#auth-form [name=password]').autocomplete = isSetup ? 'new-password' : 'current-password';
   $('#auth-screen').hidden = false;
   return null;
@@ -618,8 +645,8 @@ async function load() {
       $('#source-editor').hidden = true;
       $('#ingest').hidden = true;
       $('#automation').hidden = true;
-      $('#source-count').innerHTML = '<span class="unit">केवल SUPER_ADMIN</span>';
-      $('#rss-status').textContent = 'केवल SUPER_ADMIN';
+      $('#source-count').innerHTML = '<span class="unit">Super admin only</span>';
+      $('#rss-status').textContent = 'Super admin only';
     }
     renderStories();
   } catch (error) {
@@ -636,7 +663,7 @@ function beginSourceEdit(source) {
   form.elements.category.value = source.category;
   form.elements.region.value = source.region;
   form.elements.enabled.checked = source.enabled;
-  $('#source-editor-title').textContent = 'RSS source संपादित करें';
+  $('#source-editor-title').innerHTML = `${icon('pencil')} Edit RSS source`;
   $('#source-editor').open = true;
   $('#source-editor').scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
@@ -661,7 +688,7 @@ if (editStoryForm) {
   });
 }
 
-$('#today').textContent = new Date().toLocaleDateString('hi-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+$('#today').textContent = new Date().toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
 document.querySelectorAll('.filter').forEach(button => button.addEventListener('click', () => {
   document.querySelector('.filter.active')?.classList.remove('active');
   button.classList.add('active');
@@ -675,7 +702,7 @@ $('#auth-form').addEventListener('submit', async event => {
   const url = isSetup ? '/api/auth/setup' : '/api/auth/login';
   const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(values) });
   const data = await response.json();
-  if (!response.ok) { $('#auth-error').textContent = data.error || 'प्रवेश नहीं हो पाया।'; return; }
+  if (!response.ok) { $('#auth-error').textContent = adminError(data.error, 'Sign in failed. Check your details and try again.'); return; }
   $('#auth-screen').hidden = true;
   $('#auth-error').textContent = '';
   currentUser = data.user;
@@ -685,8 +712,8 @@ $('#auth-form').addEventListener('submit', async event => {
 });
 
 $('#new-story').onclick = () => $('#story-dialog').showModal();
-$('#refresh').onclick = () => load().catch(() => toast('डैशबोर्ड अपडेट नहीं हो पाया।'));
-$('#retry-dashboard').addEventListener('click', () => load().catch(() => toast('डैशबोर्ड लोड नहीं हो पाया।')));
+$('#refresh').onclick = () => load().catch(() => toast('The dashboard could not be refreshed.'));
+$('#retry-dashboard').addEventListener('click', () => load().catch(() => toast('The dashboard could not be loaded.')));
 
 $('#load-more-stories').addEventListener('click', async event => {
   const button = event.currentTarget;
@@ -702,7 +729,7 @@ $('#load-more-stories').addEventListener('click', async event => {
     storyPage = result.page || nextPage;
     storyTotal = Number(result.total) || storyTotal;
     renderStories();
-  } catch { toast('बाकी खबरें लोड नहीं हो पाईं।'); }
+  } catch { toast('More stories could not be loaded.'); }
   finally { button.disabled = false; }
 });
 
@@ -713,24 +740,24 @@ $('#story-form').addEventListener('submit', async event => {
   const form = Object.fromEntries(raw);
   const file = raw.get('image');
   let featuredImage = safeImageUrl(form.featuredImage);
-  if (form.featuredImage && !featuredImage) { toast('फीचर इमेज के लिए सुरक्षित HTTP(S) URL दें।'); return; }
+  if (form.featuredImage && !featuredImage) { toast('Enter a valid public HTTP(S) URL for the feature image.'); return; }
   if (file?.size) {
-    if (!file.type.startsWith('image/') || file.size > 8 * 1024 * 1024) { toast('8 MB तक की image चुनें।'); return; }
+    if (!file.type.startsWith('image/') || file.size > 8 * 1024 * 1024) { toast('Choose an image file up to 8 MB.'); return; }
     try { featuredImage = await uploadImageToCloudinary(file); }
-    catch (error) { toast(error.message || 'Cloudinary upload विफल हुआ।'); return; }
+    catch (error) { toast(adminError(error.message, 'Cloudinary upload failed.')); return; }
   }
   form.featuredImage = featuredImage;
   delete form.image;
   try {
     const response = await fetch('/api/articles', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(form) });
     const data = await response.json();
-    if (!response.ok) { toast(data.error || 'खबर सेव नहीं हुई'); return; }
+    if (!response.ok) { toast(adminError(data.error, 'The story could not be saved.')); return; }
     event.currentTarget.reset();
     $('#story-dialog').close();
-    toast('खबर PENDING_REVIEW में भेजी गई। Admin सत्यापन और अनुमोदन के बाद ही प्रकाशित होगी।');
+    toast('Story sent for review. An admin must verify and approve it before publication.');
     await load();
   } catch (error) {
-    toast(error.message || 'खबर सेव करते समय नेटवर्क त्रुटि हुई।');
+    toast(adminError(error.message, 'A network error occurred while saving the story.'));
   }
 });
 
@@ -753,34 +780,34 @@ $('#story-list').addEventListener('click', async event => {
   }
   if (button.dataset.action === 'ai') {
     button.disabled = true;
-    button.textContent = 'AI मसौदा बना रहा है…';
+    button.innerHTML = `${icon('sparkles')} Creating AI draft…`;
     try { await openAiDraft(button.dataset.id); }
-    catch (error) { toast(error.message || 'AI draft नहीं बन पाया।'); }
+    catch (error) { toast(adminError(error.message, 'The AI draft could not be created.')); }
     finally {
       button.disabled = false;
-      button.textContent = '✳ AI मसौदा';
+      button.innerHTML = `${icon('sparkles')} AI draft`;
     }
     return;
   }
   let response;
   if (button.dataset.action === 'delete') {
     if (!await showActionConfirmation({
-      title: 'यह खबर हटाएं?', message: 'यह खबर न्यूज़रूम से स्थायी रूप से हटेगी। यह कार्रवाई वापस नहीं की जा सकती।',
-      confirmLabel: 'खबर हटाएं', danger: true, iconName: 'trash-2'
+      title: 'Delete this story?', message: 'This story will be permanently removed from the newsroom. This action cannot be undone.',
+      confirmLabel: 'Delete story', danger: true, iconName: 'trash-2'
     })) return;
     button.disabled = true;
     button.classList.add('is-loading');
     try { response = await fetch(`/api/articles/${button.dataset.id}`, { method: 'DELETE' }); }
-    catch { toast('खबर हटाते समय नेटवर्क त्रुटि हुई।'); return; }
+    catch { toast('A network error occurred while deleting the story.'); return; }
     finally { button.disabled = false; button.classList.remove('is-loading'); }
   } else {
     if (button.dataset.action === 'SENSITIVE_VERIFIED' && !await showActionConfirmation({
-      title: 'संवेदनशील खबर की अतिरिक्त पुष्टि?', message: 'मूल स्रोत और संवेदनशील दावों को दोबारा जाँचने के बाद ही आगे बढ़ें।',
-      confirmLabel: 'अतिरिक्त सत्यापन दर्ज करें', iconName: 'shield-check'
+      title: 'Confirm the sensitive story?', message: 'Check the original source and sensitive claims again before continuing.',
+      confirmLabel: 'Record extra verification', iconName: 'shield-check'
     })) return;
     if (button.dataset.action === 'PUBLISHED' && !await showActionConfirmation({
-      title: 'खबर प्रकाशित करें?', message: 'यह खबर सार्वजनिक वेबसाइट पर दिखाई देगी। मूल स्रोत और मानव सत्यापन की पुष्टि करें।',
-      confirmLabel: 'अभी प्रकाशित करें', iconName: 'send'
+      title: 'Publish this story?', message: 'This story will appear on the public website. Confirm the original source and human verification.',
+      confirmLabel: 'Publish now', iconName: 'send'
     })) return;
     button.disabled = true;
     button.classList.add('is-loading');
@@ -789,13 +816,13 @@ $('#story-list').addEventListener('click', async event => {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ status: button.dataset.action })
       });
-    } catch { toast('कार्रवाई करते समय नेटवर्क त्रुटि हुई।'); return; }
+    } catch { toast('A network error occurred while completing the action.'); return; }
     finally { button.disabled = false; button.classList.remove('is-loading'); }
   }
   const data = response.status === 204 ? {} : await response.json();
-  if (!response.ok) { toast(data.error || 'कार्रवाई पूरी नहीं हुई'); return; }
-  const labels = { VERIFIED: 'सत्यापित', APPROVED: 'स्वीकृत', PUBLISHED: 'प्रकाशित', REJECTED: 'अस्वीकृत' };
-  toast(button.dataset.action === 'delete' ? 'खबर हटाई गई।' : `खबर ${labels[button.dataset.action] || 'अपडेट'} हुई।`);
+  if (!response.ok) { toast(adminError(data.error, 'The action could not be completed.')); return; }
+  const labels = { VERIFIED: 'verified', APPROVED: 'approved', PUBLISHED: 'published', REJECTED: 'rejected' };
+  toast(button.dataset.action === 'delete' ? 'Story deleted.' : `Story ${labels[button.dataset.action] || 'updated'}.`);
   await load();
 });
 
@@ -849,20 +876,20 @@ $('#dashboard-lock').addEventListener('click', async event => {
     const response = await fetch('/api/auth/logout', { method: 'POST' });
     if (!response.ok) {
       const result = await response.json();
-      throw new Error(result.error || 'डैशबोर्ड लॉक नहीं हो पाया।');
+      throw new Error(adminError(result.error, 'The dashboard could not be locked.'));
     }
     currentUser = null;
     isSuperAdmin = false;
     clearStorySelection();
     renderSecurityState(null);
-    $('#auth-title').textContent = 'संपादक लॉगिन';
-    $('#auth-copy').textContent = 'डैशबोर्ड अनलॉक करने के लिए साइन इन करें।';
+    $('#auth-title').textContent = 'Editor sign in';
+    $('#auth-copy').textContent = 'Sign in to unlock the newsroom dashboard.';
     $('#auth-screen').hidden = false;
     $('#auth-form [name=password]').value = '';
     $('#auth-form [name=email]').focus();
-    toast('सत्र लॉक किया गया।');
+    toast('Session locked.');
   } catch (error) {
-    toast(error.message || 'डैशबोर्ड लॉक नहीं हो पाया।');
+    toast(adminError(error.message, 'The dashboard could not be locked.'));
   } finally {
     button.disabled = false;
     button.classList.remove('is-loading');
@@ -874,11 +901,11 @@ $('#edit-story-form').addEventListener('submit', async event => {
   const form = event.currentTarget;
   const file = form.elements.image.files[0];
   let featuredImage = safeImageUrl(form.elements.featuredImage.value);
-  if (form.elements.featuredImage.value && !featuredImage) { toast('फीचर इमेज के लिए सुरक्षित HTTP(S) URL दें।'); return; }
+  if (form.elements.featuredImage.value && !featuredImage) { toast('Enter a valid public HTTP(S) URL for the feature image.'); return; }
   if (file?.size) {
-    if (!file.type.startsWith('image/') || file.size > 8 * 1024 * 1024) { toast('8 MB तक की image चुनें।'); return; }
+    if (!file.type.startsWith('image/') || file.size > 8 * 1024 * 1024) { toast('Choose an image file up to 8 MB.'); return; }
     try { featuredImage = await uploadImageToCloudinary(file); }
-    catch (error) { toast(error.message || 'Cloudinary upload विफल हुआ।'); return; }
+    catch (error) { toast(adminError(error.message, 'Cloudinary upload failed.')); return; }
   }
   const response = await fetch(`/api/articles/${form.dataset.id}`, {
     method: 'PATCH',
@@ -891,21 +918,21 @@ $('#edit-story-form').addEventListener('submit', async event => {
     })
   });
   const data = await response.json();
-  if (!response.ok) { toast(data.error || 'खबर संपादित नहीं हुई'); return; }
+  if (!response.ok) { toast(adminError(data.error, 'The story could not be updated.')); return; }
   $('#edit-story-dialog').close();
-  toast('खबर अपडेट हुई।');
+  toast('Story updated.');
   await load();
 });
 $('#edit-story-cancel').onclick = () => $('#edit-story-dialog').close();
 $('#edit-story-cancel-footer').onclick = () => $('#edit-story-dialog').close();
 
-$('#ai-save').addEventListener('click', () => saveAiDraft().catch(() => toast('AI draft सहेजते समय सेवा त्रुटि हुई।')));
+$('#ai-save').addEventListener('click', () => saveAiDraft().catch(() => toast('The AI draft could not be saved.')));
 $('#ai-draft-form').addEventListener('submit', event => event.preventDefault());
 $('#ai-close').onclick = () => $('#ai-dialog').close();
 $('#ai-approve').addEventListener('click', async () => {
   const form = $('#ai-draft-form');
   if (!form.reportValidity()) return;
-  if (!confirm('स्रोत और AI draft को जाँचकर Admin approval दें? इससे खबर publish नहीं होगी; publish अलग से करना होगा।')) return;
+  if (!confirm('Check the source and AI draft, then approve it? This will not publish the story. Publishing is a separate action.')) return;
   const button = $('#ai-approve');
   button.disabled = true;
   try {
@@ -916,19 +943,19 @@ $('#ai-approve').addEventListener('click', async () => {
       body: JSON.stringify({ status: 'APPROVED' })
     });
     const data = await response.json();
-    if (!response.ok) { toast(data.error || 'AI draft approve नहीं हुआ।'); return; }
+    if (!response.ok) { toast(adminError(data.error, 'The AI draft could not be approved.')); return; }
     $('#ai-dialog').close();
-    toast('Admin approval हो गया; खबर अब अलग publish action के लिए तैयार है।');
+    toast('Draft approved. It is ready for a separate publishing action.');
     await load();
   } catch (error) {
-    toast(error.message || 'AI draft approve करते समय सेवा त्रुटि हुई।');
+    toast(adminError(error.message, 'A service error occurred while approving the AI draft.'));
   } finally {
     button.disabled = false;
   }
 });
 $('#ai-reject').addEventListener('click', async () => {
   const form = $('#ai-draft-form');
-  if (!confirm('इस AI draft को reject करें? मूल खबर publish नहीं होगी।')) return;
+  if (!confirm('Reject this AI draft? The original story will not be published.')) return;
   const button = $('#ai-reject');
   button.disabled = true;
   try {
@@ -938,12 +965,12 @@ $('#ai-reject').addEventListener('click', async () => {
       body: JSON.stringify({ status: 'REJECTED' })
     });
     const data = await response.json();
-    if (!response.ok) { toast(data.error || 'AI draft reject नहीं हुआ।'); return; }
+    if (!response.ok) { toast(adminError(data.error, 'The AI draft could not be rejected.')); return; }
     $('#ai-dialog').close();
-    toast('AI draft reject किया गया।');
+    toast('AI draft rejected.');
     await load();
   } catch (error) {
-    toast(error.message || 'AI draft reject करते समय सेवा त्रुटि हुई।');
+    toast(adminError(error.message, 'A service error occurred while rejecting the AI draft.'));
   } finally {
     button.disabled = false;
   }
@@ -952,14 +979,14 @@ $('#ai-reject').addEventListener('click', async () => {
 $('#ingest').onclick = async () => {
   const button = $('#ingest');
   button.disabled = true;
-  button.textContent = 'RSS जांच रहे हैं…';
+  button.innerHTML = `${icon('refresh-cw')} Checking RSS feeds…`;
   try {
     const response = await fetch('/api/ingest', { method: 'POST' });
     const data = await response.json();
-    toast(response.ok ? `${data.added} नई खबरें मिलीं · ${data.duplicates} duplicate छोड़ीं।` : data.error || 'RSS जांच नहीं हुई।');
+    toast(response.ok ? `${data.added} new stories found · ${data.duplicates} duplicates skipped.` : adminError(data.error, 'RSS feed checks did not complete.'));
     await load();
-  } catch { toast('RSS जांच पूरी नहीं हुई।'); }
-  finally { button.disabled = false; button.innerHTML = 'अभी RSS जांचें <span>→</span>'; }
+  } catch { toast('RSS feed checks did not complete.'); }
+  finally { button.disabled = false; button.innerHTML = `${icon('refresh-cw')} Check RSS feeds`; }
 };
 
 $('#source-form').addEventListener('submit', async event => {
@@ -969,13 +996,13 @@ $('#source-form').addEventListener('submit', async event => {
   const id = form.elements.id.value;
   const response = await fetch(id ? `/api/sources/${id}` : '/api/sources', { method: id ? 'PATCH' : 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(values) });
   const data = response.status === 204 ? {} : await response.json();
-  if (!response.ok) { toast(data.error || 'RSS feed सेव नहीं हुई'); return; }
+  if (!response.ok) { toast(adminError(data.error, 'The RSS feed could not be saved.')); return; }
   form.reset();
   form.elements.id.value = '';
   form.elements.enabled.checked = false;
-  $('#source-editor-title').textContent = '＋ RSS source जोड़ें';
+  $('#source-editor-title').innerHTML = `${icon('plus')} Add RSS source`;
   $('#source-editor').open = false;
-  toast(id ? 'RSS source अपडेट हुई।' : `Feed सत्यापित और सेव हुई · ${data.testedItems ?? 'validated'}`);
+  toast(id ? 'RSS source updated.' : `Feed checked and saved · ${data.testedItems ?? 'validated'} items`);
   await load();
 });
 
@@ -984,7 +1011,7 @@ $('#source-cancel').onclick = () => {
   form.reset();
   form.elements.id.value = '';
   form.elements.enabled.checked = false;
-  $('#source-editor-title').textContent = '＋ RSS source जोड़ें';
+  $('#source-editor-title').innerHTML = `${icon('plus')} Add RSS source`;
   $('#source-editor').open = false;
 };
 
@@ -993,22 +1020,22 @@ $('#source-list').addEventListener('click', async event => {
   if (!button) return;
   const source = await fetch('/api/sources').then(response => response.ok ? response.json() : []);
   const current = source.find(item => item.id === button.dataset.sourceId);
-  if (!current) { toast('RSS source नहीं मिली।'); return; }
+  if (!current) { toast('RSS source not found.'); return; }
   const action = button.dataset.sourceAction;
   if (action === 'edit') { beginSourceEdit(current); return; }
   if (action === 'delete') {
-    if (!confirm('RSS source हटाएं? पहले से मिली खबरें सुरक्षित रहेंगी।')) return;
+    if (!confirm('Delete this RSS source? Stories already discovered from it will be kept.')) return;
     const response = await fetch(`/api/sources/${current.id}`, { method: 'DELETE' });
-    if (!response.ok) { toast('RSS source हट नहीं सकी।'); return; }
-    toast('RSS source हटाई गई।');
+    if (!response.ok) { toast('The RSS source could not be deleted.'); return; }
+    toast('RSS source deleted.');
     await load();
     return;
   }
   if (action === 'toggle') {
     const response = await fetch(`/api/sources/${current.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled: !current.enabled }) });
     const data = response.status === 204 ? {} : await response.json();
-    if (!response.ok) { toast(data.error || 'RSS status नहीं बदला'); return; }
-    toast(current.enabled ? 'RSS source बंद हुई।' : 'Feed जाँचकर सक्रिय हुई।');
+    if (!response.ok) { toast(adminError(data.error, 'The RSS source status could not be changed.')); return; }
+    toast(current.enabled ? 'RSS source disabled.' : 'Feed checked and enabled.');
     await load();
     return;
   }
@@ -1016,21 +1043,21 @@ $('#source-list').addEventListener('click', async event => {
     button.disabled = true;
     const response = await fetch(`/api/sources/${current.id}/test`, { method: 'POST' });
     const data = await response.json();
-    toast(response.ok ? `Feed ठीक है · ${data.itemCount} items` : data.error || 'Feed जाँच असफल');
+    toast(response.ok ? `Feed is available · ${data.itemCount} items` : adminError(data.error, 'The feed check failed.'));
     await load();
   }
 });
 
 $('#automation-toggle').onclick = async () => {
-  const enabled = $('#automation-state').textContent !== 'सक्रिय';
+  const enabled = $('#automation-state').textContent !== 'Active';
   const response = await fetch('/api/automation/control', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled }) });
   const data = await response.json();
-  if (!response.ok) { toast(data.error || 'Automation setting नहीं बदली'); return; }
-  toast(enabled ? 'Automation चालू है।' : 'Automation रोक दिया।');
+  if (!response.ok) { toast(adminError(data.error, 'The discovery schedule could not be changed.')); return; }
+  toast(enabled ? 'Scheduled discovery started.' : 'Scheduled discovery paused.');
   await load();
 };
 
 showAuth().then(user => user && load()).catch(() => {
   $('#dashboard-load-error').hidden = false;
-  toast('सर्वर से संपर्क नहीं हो पाया।');
+  toast('Could not connect to the server. Check your connection and try again.');
 });
