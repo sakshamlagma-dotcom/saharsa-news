@@ -7,6 +7,7 @@ let currentUser = null;
 let appConfig = null;
 let inboxCounts = { all: 0, review: 0, draft: 0, approved: 0 };
 let readyToPublishCount = 0;
+let urlImportId = '';
 const selectedStoryIds = new Set();
 const selectedStoryRecords = new Map();
 let storyPage = 1;
@@ -584,6 +585,92 @@ function renderAutomation(automation) {
   $('#automation-jobs').innerHTML = automation.jobs.length ? automation.jobs.slice(0, 4).map(job => `<div class="automation-job"><span>${formatDate(job.startedAt || job.createdAt)}</span><b>${escapeHtml(job.state)} · ${Number(job.added) || 0} new</b></div>`).join('') : '<div class="automation-job"><span>No runs yet</span><b>—</b></div>';
 }
 
+function renderUrlImportHistory(items) {
+  const history = $('#url-import-history');
+  if (!history) return;
+  const labels = { PREVIEW_READY: 'Preview ready', SAVING: 'Saving', IMPORTED: 'Imported · review required', FAILED: 'Failed', DUPLICATE: 'Possible duplicate' };
+  if (!items?.length) { history.innerHTML = '<div class="empty">No URL imports yet.</div>'; return; }
+  history.innerHTML = items.map(item => {
+    const status = labels[item.status] || 'Unknown status';
+    const stateClass = item.status === 'IMPORTED' ? 'approved' : item.status === 'FAILED' || item.status === 'DUPLICATE' ? 'failed' : 'off';
+    const detail = item.errorMessage || (item.status === 'DUPLICATE' ? `Matches: ${item.duplicateTitle || 'an existing article'}` : item.sourceUrl || item.adminEmail);
+    return `<div class="url-import-history-row"><div class="url-import-history-copy"><b>${escapeHtml(item.title || item.sourceName || item.sourceUrl || 'URL import')}</b><small>${escapeHtml(detail || 'Source details unavailable')}</small><small>${escapeHtml(formatDate(item.importedAt || item.createdAt))} · ${escapeHtml(item.adminEmail || 'Newsroom admin')}</small></div><span class="status-pill ${stateClass}">${escapeHtml(status)}</span></div>`;
+  }).join('');
+}
+
+async function loadUrlImportHistory() {
+  const history = $('#url-import-history');
+  if (!history) return;
+  try {
+    const response = await fetch('/api/url-imports/history?limit=20');
+    if (!response.ok) throw new Error('Import history unavailable');
+    const result = await response.json();
+    renderUrlImportHistory(result.items || []);
+  } catch { history.innerHTML = '<div class="url-import-error">Import history could not be loaded. Use Refresh to try again.</div>'; }
+}
+
+function showUrlImportPreview(data) {
+  urlImportId = data.importId;
+  $('#url-import-source').replaceChildren();
+  const rows = [
+    ['Publisher', data.source.name || 'Original publisher'],
+    ['Author', data.source.author || 'Not listed by publisher'],
+    ['Published', data.source.publishedAt ? formatDate(data.source.publishedAt) : 'Date not listed'],
+    ['Source link', data.source.url],
+    ...(data.imageCandidate ? [['Image candidate', data.imageCandidate]] : [])
+  ];
+  for (const [label, value] of rows) {
+    const row = document.createElement('div');
+    const name = document.createElement('b');
+    name.textContent = label;
+    const detail = document.createElement('span');
+    detail.textContent = value;
+    row.append(name, detail);
+    if (label === 'Image candidate') {
+      const useButton = document.createElement('button');
+      useButton.type = 'button';
+      useButton.className = 'mini-btn';
+      useButton.textContent = 'Use candidate';
+      useButton.addEventListener('click', () => { $('#url-import-image').value = data.imageCandidate; });
+      row.append(useButton);
+    }
+    $('#url-import-source').append(row);
+  }
+  if (data.imageCandidate) {
+    const note = document.createElement('p');
+    note.textContent = 'Publisher images are not copied automatically. Confirm usage rights below before saving one.';
+    $('#url-import-source').append(note);
+  }
+  const draft = data.draft;
+  $('#url-import-title').value = draft.headline || '';
+  $('#url-import-summary').value = draft.summary || '';
+  $('#url-import-body').value = draft.body || '';
+  populateSelect($('#url-import-category'), appConfig.categories, draft.category);
+  populateSelect($('#url-import-location'), [...new Set([...appConfig.locations, ...(appConfig.articleLocations || [])])], draft.location);
+  $('#url-import-seo-title').value = draft.seoTitle || '';
+  $('#url-import-seo-description').value = draft.seoDescription || '';
+  $('#url-import-verification').value = (draft.needsVerification || []).join('\n');
+  const possibleDuplicates = Array.isArray(data.possibleDuplicates) ? data.possibleDuplicates : [];
+  const duplicateBox = $('#url-import-duplicates');
+  duplicateBox.hidden = !possibleDuplicates.length;
+  duplicateBox.replaceChildren();
+  if (possibleDuplicates.length) {
+    const heading = document.createElement('b');
+    heading.textContent = 'Gemini found possible matching stories. Compare them with the original source before saving:';
+    duplicateBox.append(heading);
+    for (const candidate of possibleDuplicates) {
+      const line = document.createElement('p');
+      line.textContent = candidate.title;
+      duplicateBox.append(line);
+    }
+  }
+  $('#url-import-duplicate-ack-wrap').hidden = !possibleDuplicates.length;
+  $('#url-import-duplicate-ack').checked = false;
+  $('#url-import-image').value = '';
+  $('#url-import-image-authorized').checked = false;
+  $('#url-import-dialog').showModal();
+}
+
 async function showAuth() {
   const response = await fetch('/api/auth/me');
   if (!response.ok) throw new Error(`Authentication status unavailable (${response.status}).`);
@@ -620,6 +707,13 @@ async function load() {
     if (!articlesResponse.ok || !configResponse.ok || !dashboardResponse.ok || (isSuperAdmin && (!sourcesResponse.ok || !automationResponse.ok))) throw new Error('Dashboard data unavailable');
     const [articleResult, config, dashboard] = await Promise.all([articlesResponse.json(), configResponse.json(), dashboardResponse.json()]);
     appConfig = config;
+    const canImportByUrl = Boolean(config.integrations?.urlImport) && ['SUPER_ADMIN', 'ADMIN'].includes(user.role);
+    $('#url-import-panel').hidden = !canImportByUrl;
+    if (canImportByUrl) {
+      $('#url-import-ai-status').textContent = config.integrations.ai ? 'Gemini ready' : 'Gemini not configured';
+      $('#url-import-ai-status').classList.toggle('off', !config.integrations.ai);
+      await loadUrlImportHistory();
+    }
     stories = articleResult.items.map(article => ({ ...article, status: toUiStatus(article.status) }));
     for (const story of stories) if (selectedStoryIds.has(story.id)) selectedStoryRecords.set(story.id, story);
     storyPage = articleResult.page || 1;
@@ -714,6 +808,93 @@ $('#auth-form').addEventListener('submit', async event => {
 $('#new-story').onclick = () => $('#story-dialog').showModal();
 $('#refresh').onclick = () => load().catch(() => toast('The dashboard could not be refreshed.'));
 $('#retry-dashboard').addEventListener('click', () => load().catch(() => toast('The dashboard could not be loaded.')));
+
+$('#url-import-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = $('#url-import-submit');
+  const selection = $('#url-import-selection');
+  const selectedItemUrl = !selection.hidden ? $('#url-import-item').value : '';
+  const url = $('#url-import-input').value.trim();
+  const message = $('#url-import-message');
+  button.disabled = true;
+  button.innerHTML = `${icon('clock')} Checking source and creating draft…`;
+  message.className = 'url-import-message';
+  message.textContent = 'Checking the publisher policy and article metadata. This can take a moment.';
+  try {
+    const response = await fetch('/api/url-imports/preview', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url, ...(selectedItemUrl ? { selectedItemUrl } : {}) })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(adminError(data.error, data.code === 'DUPLICATE' ? 'This may be a duplicate. Check the existing story.' : 'The article could not be imported.'));
+    if (data.needsSelection) {
+      $('#url-import-item').innerHTML = data.items.map(item => `<option value="${escapeHtml(item.url)}">${escapeHtml(item.title)}${item.publishedAt ? ` · ${escapeHtml(formatDate(item.publishedAt))}` : ''}</option>`).join('');
+      $('#url-import-feed-title').textContent = `Feed: ${data.feedTitle}. Choose one story to continue.`;
+      selection.hidden = false;
+      button.innerHTML = `${icon('external-link')} Create selected story preview`;
+      message.textContent = `${data.items.length} feed stories found. Choose a story and continue.`;
+      await loadUrlImportHistory();
+      return;
+    }
+    selection.hidden = true;
+    message.textContent = '';
+    showUrlImportPreview(data);
+    await loadUrlImportHistory();
+  } catch (error) {
+    message.className = 'url-import-message url-import-error';
+    message.textContent = error.message || 'The article could not be imported.';
+    await loadUrlImportHistory();
+  } finally {
+    button.disabled = false;
+    if (selection.hidden) button.innerHTML = `${icon('external-link')} Import news`;
+  }
+});
+
+$('#url-import-input').addEventListener('input', () => {
+  $('#url-import-selection').hidden = true;
+  $('#url-import-message').textContent = '';
+});
+$('#url-import-refresh').addEventListener('click', () => loadUrlImportHistory());
+$('#url-import-close').addEventListener('click', () => $('#url-import-dialog').close());
+$('#url-import-cancel').addEventListener('click', () => $('#url-import-dialog').close());
+$('#url-import-review-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!urlImportId) return;
+  const button = $('#url-import-save');
+  button.disabled = true;
+  button.textContent = 'Saving for review…';
+  const draft = {
+    headline: $('#url-import-title').value,
+    summary: $('#url-import-summary').value,
+    body: $('#url-import-body').value,
+    category: $('#url-import-category').value,
+    location: $('#url-import-location').value,
+    seoTitle: $('#url-import-seo-title').value,
+    seoDescription: $('#url-import-seo-description').value,
+    needsVerification: $('#url-import-verification').value.split(/\r?\n/).map(value => value.trim()).filter(Boolean)
+  };
+  try {
+    const response = await fetch(`/api/url-imports/${encodeURIComponent(urlImportId)}/confirm`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ draft, imageUrl: $('#url-import-image').value.trim(), imageAuthorized: $('#url-import-image-authorized').checked, acknowledgePossibleDuplicates: $('#url-import-duplicate-ack').checked })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(adminError(data.error, 'The story could not be saved for review.'));
+    $('#url-import-dialog').close();
+    urlImportId = '';
+    $('#url-import-form').reset();
+    $('#url-import-selection').hidden = true;
+    $('#url-import-message').textContent = '';
+    toast('Imported story saved in PENDING_REVIEW.');
+    await Promise.all([load(), loadUrlImportHistory()]);
+  } catch (error) {
+    toast(error.message || 'The story could not be saved for review.');
+    await loadUrlImportHistory();
+  } finally {
+    button.disabled = false;
+    button.innerHTML = `${icon('send')} Save for review`;
+  }
+});
 
 $('#load-more-stories').addEventListener('click', async event => {
   const button = event.currentTarget;

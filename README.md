@@ -35,6 +35,7 @@ The SQLite migration script is retained for explicitly planned imports; it does 
 - Manual and scheduled RSS ingestion with bounded feed batches, local relevance classification, hash-based duplicate key and job/error records.
 - Human-gated article status transitions; sensitive stories cannot use the standard approval path.
 - Editor-triggered Gemini drafts, server-side secret handling, editable persisted drafts, human/Admin review gates and signed Cloudinary uploads (only active when secrets are configured).
+- Render-only URL/RSS news import with SSRF and robots checks, publisher attribution, Gemini-generated editable Hindi drafts, duplicate detection, admin import history, and mandatory `PENDING_REVIEW` handling. See [URL_IMPORT_GUIDE.md](./URL_IMPORT_GUIDE.md).
 - Automation pause/resume control, source enable/disable, latest job state in admin UI.
 - GitHub Actions deploy and scheduled discovery workflow.
 

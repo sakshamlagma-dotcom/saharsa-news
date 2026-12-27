@@ -122,6 +122,14 @@ assert.match(adminScript, /The server returned an incomplete result/, 'missing o
 assert.match(adminScript, /adminError\(result\.error, 'The action could not be completed\.'/, 'server errors are shown in English with an actionable fallback');
 assert.match(adminScript, /Are you sure you want to publish all selected stories\?/, 'bulk publishing asks for explicit confirmation');
 assert.match(adminScript, /showActionConfirmation/, 'publishing and deletion use an explicit confirmation dialog');
+assert.match(adminHtml, /id="url-import-panel"/, 'admins have a dedicated URL import section');
+assert.match(adminHtml, /id="url-import-input"/, 'the importer accepts an article or RSS URL');
+assert.match(adminHtml, /id="url-import-review-form"/, 'URL imports have an editable review preview');
+assert.match(adminHtml, /id="url-import-image-authorized"/, 'publisher images require an explicit rights confirmation');
+assert.match(adminScript, /\/api\/url-imports\/preview/, 'the admin creates a server-side URL import preview');
+assert.match(adminScript, /\/api\/url-imports\/\$\{encodeURIComponent\(urlImportId\)\}\/confirm/, 'the admin explicitly saves an import for review');
+assert.match(adminScript, /acknowledgePossibleDuplicates/, 'AI duplicate warnings require human acknowledgment');
+assert.match(adminScript, /PENDING_REVIEW/, 'the dashboard confirms imported stories remain in review');
 assert.match(adminScript, /\/api\/auth\/logout/, 'the security lock revokes the active session');
 assert.match(adminScript, /function icon\(name/, 'dashboard actions use inline Lucide-style SVG icons');
 assert.match(adminHtml, /id="security-panel"/, 'the dashboard includes an explicit session-security card');

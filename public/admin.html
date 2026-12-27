@@ -103,6 +103,19 @@
           </details>
         </article>
 
+        <article class="panel url-import-panel" id="url-import-panel" hidden>
+          <div class="panel-head"><div><h2><span class="icon-slot" data-icon="external-link"></span> Import news from URL</h2><p>Create an editable Hindi draft from a public news page or RSS feed</p></div><span class="status-pill off" id="url-import-ai-status">Checking Gemini</span></div>
+          <form id="url-import-form">
+            <label for="url-import-input">Article or RSS feed URL<input id="url-import-input" name="url" type="url" required maxlength="2048" placeholder="https://publisher.example/news-story" autocomplete="url"></label>
+            <div class="url-import-help">The source is checked against its robots.txt. Imported stories stay in review until an editor verifies and approves them.</div>
+            <div id="url-import-selection" class="url-import-selection" hidden><label for="url-import-item">Choose a story from this feed<select id="url-import-item"></select></label><p id="url-import-feed-title"></p></div>
+            <div class="url-import-form-actions"><button class="primary" id="url-import-submit" type="submit"><span class="icon-slot" data-icon="external-link"></span> Import news</button></div>
+            <div class="url-import-message" id="url-import-message" role="status" aria-live="polite"></div>
+          </form>
+          <div class="url-import-history-head"><h3>Recent URL imports</h3><button class="text-button" id="url-import-refresh" type="button"><span class="icon-slot" data-icon="refresh-cw"></span> Refresh</button></div>
+          <div id="url-import-history" class="url-import-history"><div class="empty">No URL imports yet.</div></div>
+        </article>
+
         <article class="panel automation-panel" id="automation"><div class="panel-head"><div><h2>Discovery schedule</h2><p>Hourly RSS checks · Human approval required</p></div><span class="status-pill off" id="automation-state">Checking status</span></div><div class="automation-info" id="automation-info">GitHub Actions schedule</div><button class="secondary full" id="automation-toggle" type="button" disabled>Loading…</button><div id="automation-jobs" class="automation-jobs"></div></article>
 
         <article class="panel safety-panel locked" id="security-panel">
@@ -143,6 +156,24 @@
   <dialog id="edit-story-dialog"><form id="edit-story-form"><div class="dialog-head"><div><span class="eyebrow">CHECK THE ORIGINAL SOURCE</span><h2>Edit story</h2></div><button class="close" type="button" id="edit-story-cancel" aria-label="Close">×</button></div>
     <label>Headline<input name="title" required maxlength="180"></label><label>Summary<textarea name="summary" rows="4" maxlength="1200"></textarea></label><label>Category<select name="category" id="edit-story-category" required></select></label><label>Feature image URL <span class="optional">Optional; leave blank to keep the current image</span><input name="featuredImage" type="url" maxlength="2048" placeholder="https://…"></label><label>Upload a new image to Cloudinary<input name="image" type="file" accept="image/*"></label><div id="edit-image-preview" class="image-preview" hidden></div>
     <div class="dialog-actions"><button class="secondary" type="button" id="clear-edit-image">Remove image</button><button class="secondary" type="button" id="edit-story-cancel-footer">Cancel</button><button class="primary" type="submit">Save changes</button></div>
+  </form></dialog>
+
+  <dialog id="url-import-dialog"><form id="url-import-review-form"><div class="dialog-head"><div><span class="eyebrow">SOURCE ATTRIBUTION · HUMAN REVIEW REQUIRED</span><h2>Review imported news draft</h2></div><button class="close" type="button" id="url-import-close" aria-label="Close">×</button></div>
+    <div class="dialog-note"><span class="icon-slot" data-icon="shield-check"></span> Gemini creates an original summary and draft from the source facts. Check every claim and attribution before saving. Saving creates a PENDING_REVIEW story; it does not publish it.</div>
+    <div class="url-import-source" id="url-import-source"></div>
+    <label>Hindi headline<input id="url-import-title" required maxlength="180"></label>
+    <label>Summary<textarea id="url-import-summary" rows="3" maxlength="1200" required></textarea></label>
+    <label>Full Hindi story<textarea id="url-import-body" rows="8" maxlength="8000" required></textarea></label>
+    <label>Category<select id="url-import-category" required></select></label>
+    <label>Actual event location<select id="url-import-location" required></select></label>
+    <label>SEO title<input id="url-import-seo-title" maxlength="180" required></label>
+    <label>SEO description<textarea id="url-import-seo-description" rows="2" maxlength="320" required></textarea></label>
+    <label>Facts that still need verification<textarea id="url-import-verification" rows="3" placeholder="One fact per line"></textarea></label>
+    <div id="url-import-duplicates" class="url-import-duplicates" hidden></div>
+    <label id="url-import-duplicate-ack-wrap" class="url-import-rights" hidden><input id="url-import-duplicate-ack" type="checkbox"> I reviewed the possible duplicate stories and still want to save this draft.</label>
+    <label>Authorized image URL <span class="optional">Optional; only use an image you have permission to publish</span><input id="url-import-image" type="url" maxlength="2048" placeholder="Paste an image URL only when newsroom rights are confirmed"></label>
+    <label class="url-import-rights"><input id="url-import-image-authorized" type="checkbox"> I confirm Saharsa News has permission to use this image.</label>
+    <div class="dialog-actions"><button class="secondary" id="url-import-cancel" type="button">Cancel</button><button class="primary" id="url-import-save" type="submit"><span class="icon-slot" data-icon="send"></span> Save for review</button></div>
   </form></dialog>
 
   <dialog id="action-confirm-dialog" class="confirm-dialog"><form method="dialog"><span class="confirm-icon" id="confirm-icon"></span><h2 id="confirm-title">Confirm action</h2><p id="confirm-copy"></p><div id="confirm-metrics" class="confirm-metrics" hidden></div><div class="dialog-actions"><button class="secondary" value="cancel">Cancel</button><button class="primary" id="confirm-action" value="confirm">Confirm</button></div></form></dialog>
