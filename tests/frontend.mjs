@@ -85,6 +85,8 @@ assert.equal(getElement('#pagination').hidden, true, 'empty news hides paginatio
 const adminHtml = await readFile(new URL('../public/admin.html', import.meta.url), 'utf8');
 const adminScript = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
 const discoveryWorkflow = await readFile(new URL('../.github/workflows/discover.yml', import.meta.url), 'utf8');
+const workerConfig = await readFile(new URL('../worker/wrangler.toml', import.meta.url), 'utf8');
+assert.match(workerConfig, /^\[previews\]$/m, 'the API Worker config supports Cloudflare preview builds');
 assert.match(discoveryWorkflow, /HTTP \$\{http_status:-000\}/, 'scheduled discovery reports HTTP and transport failures clearly');
 assert.match(discoveryWorkflow, /\.state \| type == "string"/, 'scheduled discovery validates the job result state');
 assert.match(discoveryWorkflow, /\.sourceCount \| type == "number"/, 'scheduled discovery validates source selection counts');
