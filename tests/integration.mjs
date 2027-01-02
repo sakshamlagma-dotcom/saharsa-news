@@ -33,6 +33,25 @@ assert.deepEqual(startupFailure, {
 assert.equal(JSON.stringify(startupFailure).includes('not-for-logs'), false, 'startup diagnostics exclude raw exception messages');
 assert.equal(safeStartupFailureDetails({ startupStage: 'mongodb_initialization', cause: { name: 'credential=not-for-logs' } }).causeType, 'Error');
 
+const setupRaceDb = new MemoryDatabase();
+const setupRaceApp = createApp({
+  db: setupRaceDb,
+  env: { NODE_ENV: 'test', SESSION_SECRET: 'integration-test-session-secret-0123456789' }
+});
+const setupRaceServer = setupRaceApp.listen(0, '127.0.0.1');
+await new Promise((resolve, reject) => { setupRaceServer.once('listening', resolve); setupRaceServer.once('error', reject); });
+try {
+  const setupUrl = `http://127.0.0.1:${setupRaceServer.address().port}/api/auth/setup`;
+  const setupResponses = await Promise.all([
+    fetch(setupUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'first-admin@example.test', password: 'strong-test-password-123' }) }),
+    fetch(setupUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'second-admin@example.test', password: 'another-strong-password-123' }) })
+  ]);
+  assert.deepEqual(setupResponses.map(response => response.status).sort(), [201, 409], 'concurrent first-run setup creates exactly one SUPER_ADMIN');
+  assert.equal(await setupRaceDb.collection('render_users').countDocuments(), 1);
+} finally {
+  await new Promise(resolve => setupRaceServer.close(resolve));
+}
+
 const lifecycleLogs = [];
 const lifecycleErrors = [];
 const lifecycleServer = new EventEmitter();
@@ -57,7 +76,7 @@ assert.equal(JSON.stringify(lifecycleLogs).includes('not-for-logs'), false);
 assert.equal(lifecycleLogs.some(line => line.includes('startup_failed') || line.includes('POST_LISTEN_INITIALIZATION_FAILED')), false);
 
 const db = new MemoryDatabase();
-const recentFeedDate = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+const recentFeedDate = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
 const testFeedItems = [
   { title: 'सहरसा में विद्यालय कार्यक्रम की शुरुआत', body: 'स्रोत के RSS सारांश में जिले के विद्यालयों के कार्यक्रम का विवरण दिया गया है।', link: 'https://news.example.test/saharsa-school', publishedAt: recentFeedDate },
   { title: 'सहरसा शहर में सड़क दुर्घटना की नई पुष्टि', body: 'स्रोत ने सड़क दुर्घटना और स्थानीय प्रशासन की प्रतिक्रिया का संक्षिप्त विवरण दिया है।', link: 'https://news.example.test/saharsa-accident', publishedAt: recentFeedDate }
@@ -564,9 +583,11 @@ try {
   const automationResult = await automationRun.json();
   assert.equal(automationResult.sourceCount, 1);
   assert.equal(automationResult.processedSources, 1);
+  assert.equal(automationResult.rejected, 0);
   const automationStatusWithCounts = await request('/api/automation/status').then(response => response.json());
   assert.equal(automationStatusWithCounts.jobs[0].sourceCount, 1);
   assert.equal(automationStatusWithCounts.jobs[0].processedSources, 1);
+  assert.equal(automationStatusWithCounts.jobs[0].rejected, 0);
   const paused = await request('/api/automation/control', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled: false }) });
   assert.equal((await paused.json()).enabled, false);
   const pausedRun = await fetch(`${base}/api/automation/discover`, { method: 'POST', headers: { authorization: 'Bearer integration-test-automation-token', 'content-type': 'application/json' }, body: '{}' });
@@ -664,6 +685,34 @@ try {
   assert.equal(publicReport.sourceUrl, 'https://source.example.test/health-camp', 'published stories retain the original source link');
   assert.equal(publicReport.requiresAdminVerification, undefined);
   console.log('Integration flow passed: API auth/roles, reporter submissions, Admin verification and approval, RSS source CRUD, automation, newsroom, public news and sitemap.');
+
+  const raceArticleId = 'concurrent-status-test';
+  await db.collection('render_articles').insertOne({
+    id: raceArticleId, slug: raceArticleId, title: 'सहरसा विद्यालय की खबर',
+    body: 'स्रोत से प्राप्त विद्यालय की खबर का सत्यापन किया जा रहा है।',
+    category: 'शिक्षा', location: 'Saharsa Sadar', status: 'PENDING_REVIEW',
+    verified: 0, requires_admin_verification: true, created_at: new Date().toISOString()
+  });
+  const raceArticles = db.collection('render_articles');
+  const findRaceArticle = raceArticles.findOne.bind(raceArticles);
+  let statusReads = 0;
+  let releaseStatusReads;
+  const bothStatusReads = new Promise(resolve => { releaseStatusReads = resolve; });
+  raceArticles.findOne = async (query, options) => {
+    const row = await findRaceArticle(query, options);
+    if (query.id === raceArticleId) {
+      statusReads++;
+      if (statusReads === 2) releaseStatusReads();
+      await bothStatusReads;
+    }
+    return row;
+  };
+  const concurrentStatuses = await Promise.all([
+    request(`/api/articles/${raceArticleId}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'VERIFIED' }) }),
+    request(`/api/articles/${raceArticleId}/status`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'REJECTED' }) })
+  ]);
+  assert.deepEqual(concurrentStatuses.map(response => response.status).sort(), [200, 409], 'competing article status changes cannot overwrite each other');
+  raceArticles.findOne = findRaceArticle;
 } finally {
   await new Promise(resolve => server.close(resolve));
   await delay(20);
