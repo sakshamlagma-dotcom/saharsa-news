@@ -21,7 +21,10 @@ const DEFAULT_RSS_FEEDS = [
   'https://feeds.feedburner.com/NDTV-LatestNews',
   'https://feeds.feedburner.com/ndtvnews-top-stories',
   'https://feeds.bbci.co.uk/news/world/asia/india/rss.xml',
-  'https://feeds.bbci.co.uk/news/rss.xml'
+  'https://feeds.bbci.co.uk/news/rss.xml',
+  'https://www.prabhatkhabar.com/feed',
+  'https://hindi.oneindia.com/rss/hindi-news-fb.xml',
+  'https://www.amarujala.com/rss/bihar.xml'
 ];
 const sensitive = /अपराध|हत्या|दुर्घटना|आरोप|बलात्कार|चोरी|पुलिस|राजनीति|घायल|मौत|मृत्यु|crime|death|accident|allegation/i;
 const collectionNames = { users: 'render_users', sessions: 'render_sessions', articles: 'render_articles', sources: 'render_news_sources', audit: 'render_audit_logs', imports: 'render_url_imports' };
