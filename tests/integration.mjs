@@ -159,7 +159,7 @@ try {
   const adminPage = await fetch(`${base}/admin`);
   assert.equal(adminPage.status, 200);
   const adminHtml = await adminPage.text();
-  assert.match(adminHtml, /<html lang="en">[\s\S]*News sources/, 'the /admin route serves the English RSS management UI');
+  assert.match(adminHtml, /<html lang="en">[\s\S]*Web scraper management/, 'the /admin route serves the English web scraper management UI');
   assert.match(adminHtml, /id="retry-dashboard"/, 'dashboard failures expose an inline retry action');
   assert.match(adminPage.headers.get('content-security-policy'), /connect-src 'self' https:\/\/api\.cloudinary\.com/, 'the admin image uploader can connect to Cloudinary');
   assert.equal((await request('/api/sources')).status, 401, 'RSS management requires an authenticated SUPER_ADMIN');

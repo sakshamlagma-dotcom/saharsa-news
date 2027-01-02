@@ -552,6 +552,9 @@ async function openAiDraft(articleId) {
 function renderSources(sources, config) {
   const active = sources.filter(source => source.status === 'ACTIVE').length;
   const blocked = sources.filter(source => source.status === 'BLOCKED').length;
+  $('#scraper-source-total').textContent = String(sources.length);
+  $('#scraper-source-active').textContent = String(active);
+  $('#scraper-source-articles').textContent = String(sources.reduce((total, source) => total + (Number(source.discoveredCount) || 0), 0));
   $('#source-count').innerHTML = `${[active > 0, config.integrations.ai, config.integrations.facebook, config.integrations.instagram, config.integrations.cloudinary].filter(Boolean).length}<span class="unit"> / 5</span>`;
   $('#rss-status').textContent = active ? `${active} active · ${blocked} blocked` : blocked ? `${blocked} blocked` : 'No active feeds';
   $('#rss-status').classList.toggle('off', !active);

@@ -87,6 +87,8 @@ const adminScript = await readFile(new URL('../public/app.js', import.meta.url),
 const discoveryWorkflow = await readFile(new URL('../.github/workflows/discover.yml', import.meta.url), 'utf8');
 assert.match(adminHtml, /<html lang="en">/, 'the newsroom interface is declared in English');
 assert.match(adminHtml, /class="nav-label">All stories/, 'the main newsroom navigation uses clear English labels');
+assert.match(adminHtml, /Web scraper management/, 'the newsroom exposes a named scraper management panel');
+assert.match(adminHtml, /id="scraper-source-total"/, 'scraper management shows source totals');
 assert.match(adminHtml, /data-icon="layout-dashboard"/, 'navigation uses consistent inline SVG icons');
 assert.doesNotMatch(adminHtml, /[\u0900-\u097F]/, 'static admin controls contain no Hindi interface text');
 assert.match(adminScript, /function displayLabel\(value\)/, 'Hindi backend categories can be shown as English labels');
