@@ -26,7 +26,7 @@ jobs:
             -H "Authorization: Bearer $AUTOMATION_TOKEN" \
             -H 'Content-Type: application/json' \
             -d '{}')"
-          printf '%s\n' "$response" | jq '{state, added, duplicates, rejected, sourceCount, processedSources, errors}'
+          printf '%s\n' "$response" | jq '{state, added, duplicates, rejected, rejectedReasons, sourceCount, processedSources, errors}'
           state="$(printf '%s\n' "$response" | jq -er '.state | strings')"
           rejected="$(printf '%s\n' "$response" | jq -er '.rejected | numbers')"
           source_count="$(printf '%s\n' "$response" | jq -er '.sourceCount | numbers')"
