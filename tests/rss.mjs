@@ -4,7 +4,7 @@ import { fetchRssFeed, isPublicIp, normalizeTitle, parseRssFeed, RssFeedError, s
 import { runRssDiscovery } from '../server.js';
 import { MemoryDatabase } from './memory-mongo.js';
 
-const recentFeedDate = new Date(Date.now() - 24 * 60 * 60 * 1000);
+const recentFeedDate = new Date(Date.now() - 2 * 60 * 60 * 1000);
 const rssXml = `<?xml version="1.0"?><rss version="2.0"><channel><title>सहरसा समाचार</title><item><title><![CDATA[सहरसा में विद्यालय की नई पहल]]></title><link>https://news.example.test/story/1?utm_source=rss</link><description><![CDATA[जिले के विद्यालयों में नई पहल के बारे में स्रोत का संक्षिप्त विवरण।]]></description><media:content url="https://images.example.test/school.jpg" type="image/jpeg"/><pubDate>${recentFeedDate.toUTCString()}</pubDate></item></channel></rss>`;
 const atomXml = `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>सहरसा अपडेट</title><entry><title>सहरसा के बाजार की खबर</title><link rel="alternate" href="https://news.example.test/story/2"/><summary>स्रोत से मिला छोटा सारांश।</summary><updated>2026-11-27T10:00:00Z</updated></entry></feed>`;
 
@@ -158,20 +158,28 @@ assert.equal((await db.collection('render_news_sources').findOne({ id: source.id
 
 const staleItemDb = new MemoryDatabase();
 await staleItemDb.collection('render_news_sources').insertOne({ ...source, id: 'stale-item-source' });
+const oldFeedDate = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
+const futureFeedDate = new Date(Date.now() + 60 * 60 * 1000).toISOString();
 const staleItemRun = await runRssDiscovery(staleItemDb, {
   env: {},
   fetchFeed: async url => ({
     finalUrl: url,
     items: [
-      { title: 'सहरसा में बहुत पुरानी खबर', body: 'पुरानी घटना का स्रोत-आधारित विवरण।', link: 'https://news.example.test/old', publishedAt: '2020-11-26T09:00:00.000Z' },
-      { title: 'सहरसा में ताजा खबर', body: 'नई घटना का स्रोत-आधारित विवरण।', link: 'https://news.example.test/undated' }
+      { title: 'सहरसा में ताजा खबर', body: 'नई घटना का स्रोत-आधारित विवरण।', link: 'https://news.example.test/recent', publishedAt: recentFeedDate.toISOString() },
+      { title: 'सहरसा में बहुत पुरानी खबर', body: 'पुरानी घटना का स्रोत-आधारित विवरण।', link: 'https://news.example.test/old', publishedAt: oldFeedDate },
+      { title: 'सहरसा में बिना तारीख की खबर', body: 'तारीख विहीन खबर का स्रोत-आधारित विवरण।', link: 'https://news.example.test/undated' },
+      { title: 'सहरसा में गलत तारीख की खबर', body: 'गलत तारीख की खबर का स्रोत-आधारित विवरण।', link: 'https://news.example.test/invalid-date', publishedAt: 'not-a-date' },
+      { title: 'सहरसा में भविष्य की खबर', body: 'भविष्य की खबर का स्रोत-आधारित विवरण।', link: 'https://news.example.test/future', publishedAt: futureFeedDate }
     ]
   })
 });
-assert.equal(staleItemRun.added, 1, 'dated RSS items older than seven days are excluded');
+assert.equal(staleItemRun.added, 1, 'only recent RSS items with a valid publication date are ingested');
+assert.equal(staleItemRun.rejected, 4, 'old, missing, invalid, and future publication dates are rejected');
 const recentFeedRows = await staleItemDb.collection('render_articles').find({}).toArray();
-assert.equal(recentFeedRows[0].source_url, 'https://news.example.test/undated');
-assert.equal(recentFeedRows[0].source_published_at, null, 'missing publication dates remain eligible without inventing a date');
+assert.equal(recentFeedRows[0].source_url, 'https://news.example.test/recent');
+assert.equal(recentFeedRows[0].source_published_at, recentFeedDate.toISOString());
+const freshnessJob = await staleItemDb.collection('render_automation_jobs').findOne({ id: staleItemRun.jobId });
+assert.equal(freshnessJob.rejected, 4, 'freshness rejections are retained in discovery history');
 
 const actualLocationDb = new MemoryDatabase();
 const saharsaSource = { ...source, id: 'saharsa-focused-feed', region: 'Saharsa City' };
@@ -180,7 +188,7 @@ const actualLocationRun = await runRssDiscovery(actualLocationDb, {
   env: {},
   fetchFeed: async url => ({
     finalUrl: url,
-    items: [{ title: 'सहरसा सांसद ने सुपौल में सभा की', body: 'सुपौल में सभा और स्थानीय अधिकारियों की प्रतिक्रिया का विवरण।', link: 'https://news.example.test/supaul-event' }]
+    items: [{ title: 'सहरसा सांसद ने सुपौल में सभा की', body: 'सुपौल में सभा और स्थानीय अधिकारियों की प्रतिक्रिया का विवरण।', link: 'https://news.example.test/supaul-event', publishedAt: recentFeedDate.toISOString() }]
   })
 });
 assert.equal(actualLocationRun.added, 1);
@@ -192,7 +200,7 @@ const mentionOnlyRun = await runRssDiscovery(mentionOnlyDb, {
   env: {},
   fetchFeed: async url => ({
     finalUrl: url,
-    items: [{ title: 'सहरसा सांसद ने सुपौल का उल्लेख किया', body: 'लेख में दोनों स्थानों का जिक्र है, पर घटना का स्थान नहीं बताया गया।', link: 'https://news.example.test/mention-only' }]
+    items: [{ title: 'सहरसा सांसद ने सुपौल का उल्लेख किया', body: 'लेख में दोनों स्थानों का जिक्र है, पर घटना का स्थान नहीं बताया गया।', link: 'https://news.example.test/mention-only', publishedAt: recentFeedDate.toISOString() }]
   })
 });
 assert.equal(mentionOnlyRun.added, 0, 'a source region or unqualified place-name mention does not imply event location');
@@ -236,4 +244,4 @@ releaseFetch();
 const completedRun = await pendingRun;
 assert.equal(completedRun.state, 'SUCCEEDED');
 
-console.log('RSS tests passed: RSS/Atom parsing, unsafe and invalid feeds, duplicate detection, failed feed logging, pending review, and overlap prevention.');
+console.log('RSS tests passed: RSS/Atom parsing, unsafe and invalid feeds, duplicate detection, freshness validation, failed feed logging, pending review, and overlap prevention.');

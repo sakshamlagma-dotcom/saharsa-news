@@ -16,7 +16,7 @@ import { duplicateArticleQuery, extractArticleMetadata, extractSelectedRssArticl
 const root = path.dirname(fileURLToPath(import.meta.url));
 const locations = SAHARSA_BLOCKS;
 const categories = ['सहरसा', 'राजनीति', 'अपराध', 'शिक्षा', 'रोजगार', 'स्वास्थ्य', 'खेल', 'व्यापार', 'गांव की खबरें', 'सरकारी योजनाएं', 'बिहार', 'देश', 'मौसम', 'अन्य'];
-const RSS_MAX_AGE_DAYS = 7;
+const RSS_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const sensitive = /अपराध|हत्या|दुर्घटना|आरोप|बलात्कार|चोरी|पुलिस|राजनीति|घायल|मौत|मृत्यु|crime|death|accident|allegation/i;
 const collectionNames = { users: 'render_users', sessions: 'render_sessions', articles: 'render_articles', sources: 'render_news_sources', audit: 'render_audit_logs', imports: 'render_url_imports' };
 let activeDiscoveryPromise = null;
@@ -156,14 +156,19 @@ function escapedSearchPattern(value) {
 
 async function ingestOneSource({ source, sources, articles, fetchFeed }) {
   const fetchedAt = now();
+  let added = 0;
+  let duplicates = 0;
+  let rejected = 0;
   if (source.id) await sources.updateOne({ id: source.id }, { $set: { last_fetched: fetchedAt } });
   try {
     const feed = await fetchFeed(source.url);
-    let added = 0;
-    let duplicates = 0;
     for (const item of feed.items.slice(0, 50)) {
       const sourcePublishedAt = item.publishedAt ? Date.parse(item.publishedAt) : NaN;
-      if (Number.isFinite(sourcePublishedAt) && sourcePublishedAt < Date.now() - RSS_MAX_AGE_DAYS * 24 * 60 * 60 * 1000) continue;
+      const currentTime = Date.now();
+      if (!Number.isFinite(sourcePublishedAt) || sourcePublishedAt < currentTime - RSS_MAX_AGE_MS || sourcePublishedAt > currentTime) {
+        rejected++;
+        continue;
+      }
       const title = String(item.title || '').trim().slice(0, 300);
       const titleKey = normalizeTitle(title);
       const canonicalUrl = canonicalizeArticleUrl(item.link, feed.finalUrl || source.url);
@@ -190,7 +195,7 @@ async function ingestOneSource({ source, sources, articles, fetchFeed }) {
       catch (error) { if (error?.code === 11000) duplicates++; else throw error; }
     }
     if (source.id) await sources.updateOne({ id: source.id }, { $set: { last_success: now(), last_error: null, last_error_code: null }, $inc: { discovered_count: added } });
-    return { added, duplicates, error: null };
+    return { added, duplicates, rejected, error: null };
   } catch (error) {
     const message = safeFeedMessage(error);
     const errorCode = feedErrorCode(error);
@@ -201,7 +206,7 @@ async function ingestOneSource({ source, sources, articles, fetchFeed }) {
         ...(sourceStatus({ ...source, last_error: message, last_error_code: errorCode }) === 'BLOCKED' ? { enabled: 0 } : {})
       }
     });
-    return { added: 0, duplicates: 0, error: message };
+    return { added: 0, duplicates: 0, rejected, error: message };
   }
 }
 
@@ -220,7 +225,7 @@ export async function runRssDiscovery(db, { env = process.env, fetchFeed = fetch
     );
     if (!lock) return { skipped: true, reason: 'already_running' };
 
-    const job = { _id: randomUUID(), id: null, type: 'rss_discovery', state: 'RUNNING', trigger, added: 0, duplicates: 0, errors: [], source_count: 0, processed_sources: 0, created_at: now(), started_at: now(), finished_at: null };
+    const job = { _id: randomUUID(), id: null, type: 'rss_discovery', state: 'RUNNING', trigger, added: 0, duplicates: 0, rejected: 0, errors: [], source_count: 0, processed_sources: 0, created_at: now(), started_at: now(), finished_at: null };
     job.id = job._id;
     try {
       await jobs.insertOne(job);
@@ -239,7 +244,7 @@ export async function runRssDiscovery(db, { env = process.env, fetchFeed = fetch
         job.finished_at = now();
         const { _id: _skippedJobId, ...skippedJob } = job;
         await jobs.updateOne({ _id: job._id }, { $set: skippedJob });
-        return { jobId: job.id, state: job.state, reason: job.skip_reason, added: 0, duplicates: 0, sourceCount: 0, processedSources: 0, errors: [] };
+        return { jobId: job.id, state: job.state, reason: job.skip_reason, added: 0, duplicates: 0, rejected: 0, sourceCount: 0, processedSources: 0, errors: [] };
       }
       let nextFeed = 0;
       const workerCount = Math.min(4, feeds.length);
@@ -249,16 +254,17 @@ export async function runRssDiscovery(db, { env = process.env, fetchFeed = fetch
           const result = await ingestOneSource({ source, sources, articles, fetchFeed });
           job.added += result.added;
           job.duplicates += result.duplicates;
+          job.rejected += result.rejected;
           job.processed_sources++;
           if (result.error) job.errors.push({ source: String(source.name).slice(0, 100), message: result.error });
-          await jobs.updateOne({ _id: job._id }, { $set: { added: job.added, duplicates: job.duplicates, errors: job.errors, processed_sources: job.processed_sources } });
+          await jobs.updateOne({ _id: job._id }, { $set: { added: job.added, duplicates: job.duplicates, rejected: job.rejected, errors: job.errors, processed_sources: job.processed_sources } });
         }
       }));
       job.state = job.errors.length ? (job.processed_sources > job.errors.length ? 'PARTIAL' : 'FAILED') : 'SUCCEEDED';
       job.finished_at = now();
       const { _id: _completedJobId, ...completedJob } = job;
       await jobs.updateOne({ _id: job._id }, { $set: completedJob });
-      return { jobId: job.id, state: job.state, added: job.added, duplicates: job.duplicates, sourceCount: job.source_count, processedSources: job.processed_sources, errors: job.errors };
+      return { jobId: job.id, state: job.state, added: job.added, duplicates: job.duplicates, rejected: job.rejected, sourceCount: job.source_count, processedSources: job.processed_sources, errors: job.errors };
     } catch (error) {
       job.state = 'FAILED';
       job.errors = [...job.errors, { message: 'RSS discovery job failed before completion.' }];
@@ -612,7 +618,7 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, ge
     if (!/^\S+@\S+\.\S+$/.test(email) || password.length < 12) return res.status(400).json({ error: 'सही email और कम से कम 12 अक्षरों का password दें।' });
     const user = { id: randomUUID(), email, role: 'SUPER_ADMIN' };
     try {
-      await users.insertOne({ ...user, password_hash: await bcrypt.hash(password, 12), created_at: now() });
+      await users.insertOne({ _id: 'initial-admin-setup', ...user, password_hash: await bcrypt.hash(password, 12), created_at: now() });
     } catch (error) {
       if (error?.code === 11000) return res.status(409).json({ error: 'प्रारंभिक admin पहले से बनाया जा चुका है।' });
       throw error;
@@ -889,7 +895,8 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, ge
     }
     const changes = { status: action, verified: ['VERIFIED', 'APPROVED', 'PUBLISHED'].includes(action) ? 1 : row.verified, updated_at: now() };
     if (action === 'PUBLISHED') changes.published_at = now();
-    await articles.updateOne({ id: row.id }, { $set: changes });
+    const updated = await articles.updateOne({ id: row.id, status: row.status }, { $set: changes });
+    if (!updated.matchedCount) return res.status(409).json({ error: 'खबर की स्थिति बदल गई; रिफ्रेश करके फिर प्रयास करें।' });
     await addAudit(req, `article_${action.toLowerCase()}`, 'article', row.id);
     res.json(articleRow(await articles.findOne({ id: row.id })));
   });
@@ -1099,7 +1106,7 @@ export function createApp({ db, env = process.env, rssFetcher = fetchRssFeed, ge
     res.json({
       enabled: setting?.enabled !== false, schedulerReady: Boolean(env.AUTOMATION_TOKEN),
       interval: 'Hourly GitHub Actions schedule', lastRunAt: jobs[0]?.finished_at || jobs[0]?.started_at || null,
-      jobs: jobs.map(job => ({ id: job.id, state: job.state, added: job.added, duplicates: job.duplicates, sourceCount: job.source_count || 0, processedSources: job.processed_sources || 0, reason: job.skip_reason || null, errors: job.errors, createdAt: job.created_at, startedAt: job.started_at, finishedAt: job.finished_at }))
+      jobs: jobs.map(job => ({ id: job.id, state: job.state, added: job.added, duplicates: job.duplicates, rejected: job.rejected || 0, sourceCount: job.source_count || 0, processedSources: job.processed_sources || 0, reason: job.skip_reason || null, errors: job.errors, createdAt: job.created_at, startedAt: job.started_at, finishedAt: job.finished_at }))
     });
   });
   app.patch('/api/automation/control', requireRole('SUPER_ADMIN'), async (req, res) => {
