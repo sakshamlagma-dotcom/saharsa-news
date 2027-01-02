@@ -1164,7 +1164,14 @@ $('#ingest').onclick = async () => {
   try {
     const response = await fetch('/api/ingest', { method: 'POST' });
     const data = await response.json();
-    toast(response.ok ? `${data.added} new stories found · ${data.duplicates} duplicates skipped.` : adminError(data.error, 'RSS feed checks did not complete.'));
+    if (response.ok) {
+      const detail = `${data.added || 0} new stories found · ${data.duplicates || 0} duplicates skipped`;
+      const rejected = Number(data.rejected) || 0;
+      const sourceError = Array.isArray(data.errors) && data.errors[0]?.message;
+      toast(rejected ? `${detail} · ${rejected} stale, undated or irrelevant items skipped` : sourceError ? `${detail} · ${adminError(sourceError, 'One RSS source could not be checked.')}` : detail);
+    } else {
+      toast(adminError(data.error, 'RSS feed checks did not complete.'));
+    }
     await load();
   } catch { toast('RSS feed checks did not complete.'); }
   finally { button.disabled = false; button.innerHTML = `${icon('refresh-cw')} Check RSS feeds`; }

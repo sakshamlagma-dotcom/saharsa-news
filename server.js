@@ -173,7 +173,8 @@ async function ingestOneSource({ source, sources, articles, fetchFeed }) {
       const titleKey = normalizeTitle(title);
       const canonicalUrl = canonicalizeArticleUrl(item.link, feed.finalUrl || source.url);
       if (!titleKey || !canonicalUrl) continue;
-      const classification = classifyLocation(`${title}\n${item.body || ''}`);
+      const sourceRegion = canonicalLocation(source.region || 'Saharsa City');
+      const classification = classifyLocation(`${title}\n${item.body || ''}`, sourceRegion);
       if (!classification.relevant) continue;
       const duplicate = await articles.findOne({ $or: [
         { canonical_url: canonicalUrl }, { source_url: canonicalUrl }, { rss_title_key: titleKey }, { title: titlePattern(title) }
