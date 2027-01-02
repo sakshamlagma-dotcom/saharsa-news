@@ -17,6 +17,12 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 const locations = SAHARSA_BLOCKS;
 const categories = ['सहरसा', 'राजनीति', 'अपराध', 'शिक्षा', 'रोजगार', 'स्वास्थ्य', 'खेल', 'व्यापार', 'गांव की खबरें', 'सरकारी योजनाएं', 'बिहार', 'देश', 'मौसम', 'अन्य'];
 const RSS_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_RSS_FEEDS = [
+  'https://feeds.feedburner.com/NDTV-LatestNews',
+  'https://feeds.feedburner.com/ndtvnews-top-stories',
+  'https://feeds.bbci.co.uk/news/world/asia/india/rss.xml',
+  'https://feeds.bbci.co.uk/news/rss.xml'
+];
 const sensitive = /अपराध|हत्या|दुर्घटना|आरोप|बलात्कार|चोरी|पुलिस|राजनीति|घायल|मौत|मृत्यु|crime|death|accident|allegation/i;
 const collectionNames = { users: 'render_users', sessions: 'render_sessions', articles: 'render_articles', sources: 'render_news_sources', audit: 'render_audit_logs', imports: 'render_url_imports' };
 let activeDiscoveryPromise = null;
@@ -248,7 +254,11 @@ export async function runRssDiscovery(db, { env = process.env, fetchFeed = fetch
       const sources = db.collection(collectionNames.sources);
       const articles = db.collection(collectionNames.articles);
       const configured = await sources.find({ enabled: enabledFilter() }).sort({ created_at: 1 }).limit(50).toArray();
-      const legacyFeeds = (env.RSS_FEEDS || '').split(',').map(value => value.trim()).filter(Boolean).slice(0, Math.max(0, 50 - configured.length)).map(url => {
+      const configuredLegacyFeedUrls = (env.RSS_FEEDS || '').split(',').map(value => value.trim()).filter(Boolean);
+      const legacyFeedUrls = configuredLegacyFeedUrls.length
+        ? configuredLegacyFeedUrls
+        : (env.NODE_ENV === 'production' ? DEFAULT_RSS_FEEDS : []);
+      const legacyFeeds = legacyFeedUrls.slice(0, Math.max(0, 50 - configured.length)).map(url => {
         try { return { name: new URL(url).hostname, url, category: 'सहरसा', region: 'Saharsa City' }; } catch { return null; }
       }).filter(Boolean);
       const feeds = [...configured, ...legacyFeeds];

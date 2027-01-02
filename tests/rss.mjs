@@ -114,6 +114,13 @@ const noSourceJob = await noSourceDb.collection('render_automation_jobs').findOn
 assert.equal(noSourceJob.state, 'SKIPPED', 'the persisted job does not claim success when no feeds were selected');
 assert.equal(noSourceJob.skip_reason, 'no_enabled_sources');
 
+const productionFallbackDb = new MemoryDatabase();
+const productionFallbackRun = await runRssDiscovery(productionFallbackDb, {
+  env: { NODE_ENV: 'production' },
+  fetchFeed: async url => ({ finalUrl: url, items: [] })
+});
+assert.equal(productionFallbackRun.sourceCount, 4, 'production adds verified fallback feeds when no custom sources are configured');
+
 const blockedSourceDb = new MemoryDatabase();
 await blockedSourceDb.collection('render_news_sources').insertOne({
   id: 'blocked-source', name: 'Blocked test feed', url: 'https://feed.example.test/blocked.xml',

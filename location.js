@@ -109,9 +109,7 @@ export function classifyLocation(value, fallbackRegion) {
     || left.priority - right.priority
     || left.index - right.index
     || right.length - left.length);
-  const fallback = blockLocations.find(location => location.name === fallbackRegion)?.name;
-  const uncertainMention = /उल्लेख|जिक्र|स्थान नहीं|नहीं बताया|mention(?:ed|s)?|not specified|location unknown/iu;
-  const location = matches[0]?.location || (fallback && eventCue.test(text) && !uncertainMention.test(text) ? fallback : 'Unknown');
+  const location = matches[0]?.location || 'Unknown';
   const sensitive = sensitiveStory.test(text);
   return {
     relevant: location !== 'Unknown',
