@@ -159,22 +159,38 @@ async function ingestOneSource({ source, sources, articles, fetchFeed }) {
   let added = 0;
   let duplicates = 0;
   let rejected = 0;
+  const rejectedReasons = { stale: 0, missingOrInvalidDate: 0, invalidArticle: 0, irrelevantLocation: 0 };
   if (source.id) await sources.updateOne({ id: source.id }, { $set: { last_fetched: fetchedAt } });
   try {
     const feed = await fetchFeed(source.url);
     for (const item of feed.items.slice(0, 50)) {
       const sourcePublishedAt = item.publishedAt ? Date.parse(item.publishedAt) : NaN;
       const currentTime = Date.now();
-      if (!Number.isFinite(sourcePublishedAt) || sourcePublishedAt < currentTime - RSS_MAX_AGE_MS || sourcePublishedAt > currentTime) {
+      if (!Number.isFinite(sourcePublishedAt)) {
         rejected++;
+        rejectedReasons.missingOrInvalidDate++;
+        continue;
+      }
+      if (sourcePublishedAt < currentTime - RSS_MAX_AGE_MS || sourcePublishedAt > currentTime) {
+        rejected++;
+        rejectedReasons.stale++;
         continue;
       }
       const title = String(item.title || '').trim().slice(0, 300);
       const titleKey = normalizeTitle(title);
       const canonicalUrl = canonicalizeArticleUrl(item.link, feed.finalUrl || source.url);
-      if (!titleKey || !canonicalUrl) continue;
-      const classification = classifyLocation(`${title}\n${item.body || ''}`);
-      if (!classification.relevant) continue;
+      if (!titleKey || !canonicalUrl) {
+        rejected++;
+        rejectedReasons.invalidArticle++;
+        continue;
+      }
+      const sourceRegion = canonicalLocation(source.region || 'Saharsa City');
+      const classification = classifyLocation(`${title}\n${item.body || ''}`, sourceRegion);
+      if (!classification.relevant) {
+        rejected++;
+        rejectedReasons.irrelevantLocation++;
+        continue;
+      }
       const duplicate = await articles.findOne({ $or: [
         { canonical_url: canonicalUrl }, { source_url: canonicalUrl }, { rss_title_key: titleKey }, { title: titlePattern(title) }
       ] }, { projection: { id: 1 } });
@@ -195,7 +211,7 @@ async function ingestOneSource({ source, sources, articles, fetchFeed }) {
       catch (error) { if (error?.code === 11000) duplicates++; else throw error; }
     }
     if (source.id) await sources.updateOne({ id: source.id }, { $set: { last_success: now(), last_error: null, last_error_code: null }, $inc: { discovered_count: added } });
-    return { added, duplicates, rejected, error: null };
+    return { added, duplicates, rejected, rejectedReasons, error: null };
   } catch (error) {
     const message = safeFeedMessage(error);
     const errorCode = feedErrorCode(error);
@@ -206,7 +222,7 @@ async function ingestOneSource({ source, sources, articles, fetchFeed }) {
         ...(sourceStatus({ ...source, last_error: message, last_error_code: errorCode }) === 'BLOCKED' ? { enabled: 0 } : {})
       }
     });
-    return { added: 0, duplicates: 0, rejected, error: message };
+    return { added: 0, duplicates: 0, rejected, rejectedReasons, error: message };
   }
 }
 
@@ -225,7 +241,7 @@ export async function runRssDiscovery(db, { env = process.env, fetchFeed = fetch
     );
     if (!lock) return { skipped: true, reason: 'already_running' };
 
-    const job = { _id: randomUUID(), id: null, type: 'rss_discovery', state: 'RUNNING', trigger, added: 0, duplicates: 0, rejected: 0, errors: [], source_count: 0, processed_sources: 0, created_at: now(), started_at: now(), finished_at: null };
+    const job = { _id: randomUUID(), id: null, type: 'rss_discovery', state: 'RUNNING', trigger, added: 0, duplicates: 0, rejected: 0, rejected_reasons: { stale: 0, missingOrInvalidDate: 0, invalidArticle: 0, irrelevantLocation: 0 }, errors: [], source_count: 0, processed_sources: 0, created_at: now(), started_at: now(), finished_at: null };
     job.id = job._id;
     try {
       await jobs.insertOne(job);
@@ -255,16 +271,19 @@ export async function runRssDiscovery(db, { env = process.env, fetchFeed = fetch
           job.added += result.added;
           job.duplicates += result.duplicates;
           job.rejected += result.rejected;
+          for (const [reason, count] of Object.entries(result.rejectedReasons || {})) {
+            job.rejected_reasons[reason] = (job.rejected_reasons[reason] || 0) + Number(count);
+          }
           job.processed_sources++;
           if (result.error) job.errors.push({ source: String(source.name).slice(0, 100), message: result.error });
-          await jobs.updateOne({ _id: job._id }, { $set: { added: job.added, duplicates: job.duplicates, rejected: job.rejected, errors: job.errors, processed_sources: job.processed_sources } });
+          await jobs.updateOne({ _id: job._id }, { $set: { added: job.added, duplicates: job.duplicates, rejected: job.rejected, rejected_reasons: job.rejected_reasons, errors: job.errors, processed_sources: job.processed_sources } });
         }
       }));
       job.state = job.errors.length ? (job.processed_sources > job.errors.length ? 'PARTIAL' : 'FAILED') : 'SUCCEEDED';
       job.finished_at = now();
       const { _id: _completedJobId, ...completedJob } = job;
       await jobs.updateOne({ _id: job._id }, { $set: completedJob });
-      return { jobId: job.id, state: job.state, added: job.added, duplicates: job.duplicates, rejected: job.rejected, sourceCount: job.source_count, processedSources: job.processed_sources, errors: job.errors };
+      return { jobId: job.id, state: job.state, added: job.added, duplicates: job.duplicates, rejected: job.rejected, rejectedReasons: job.rejected_reasons, sourceCount: job.source_count, processedSources: job.processed_sources, errors: job.errors };
     } catch (error) {
       job.state = 'FAILED';
       job.errors = [...job.errors, { message: 'RSS discovery job failed before completion.' }];
